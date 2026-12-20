@@ -1079,9 +1079,11 @@ export async function fetchDailyPageMetrics(
     };
 
       let feedPages = 0;
+      let feedFetched = false;
       const maxFeedPages = liveMode ? 1 : 4;
       const maxCommentPagination = liveMode ? 0 : 2;
-      while (feedUrl && feedPages < maxFeedPages && Date.now() < deadlineMs) {
+      const commentDeadlineMs = Date.now() + (liveMode ? 6500 : 12000);
+      while (feedUrl && feedPages < maxFeedPages && Date.now() < commentDeadlineMs) {
         const feedRes = await fetchGraphJson<GraphFeedResponse>(
           feedUrl,
           liveMode ? 5500 : 8000,
@@ -1121,6 +1123,7 @@ export async function fetchDailyPageMetrics(
           throw new Error(errCode ? `(#${errCode}) ${errMsg}` : errMsg);
         }
 
+        feedFetched = true;
         const postsList = body.data ?? [];
         if (
           !rateLimited &&
@@ -1150,7 +1153,7 @@ export async function fetchDailyPageMetrics(
             nextCommentUrl &&
             isTrustedGraphNextUrl(nextCommentUrl) &&
             commentPages < maxCommentPagination &&
-            Date.now() < deadlineMs
+            Date.now() < commentDeadlineMs
           ) {
             try {
               const { ok: cOk, body: cBody, usagePct: cUsage, estimatedRegainMinutes: cRegain } =
@@ -1182,8 +1185,14 @@ export async function fetchDailyPageMetrics(
         }
         feedPages += 1;
       }
-      commentErrorMsg = null;
-      commentSynced = true;
+      if (feedFetched) {
+        commentErrorMsg = null;
+        commentSynced = true;
+      } else {
+        commentErrorMsg =
+          commentErrorMsg || 'មិនទាន់ទាញទិន្នន័យ Comment ពី Facebook បានទេ (Timeout)';
+        commentSynced = false;
+      }
     } catch (err) {
       commentErrorMsg = err instanceof Error ? err.message : 'Feed comments unavailable';
       if (isMetaRateLimitErrorMessage(commentErrorMsg)) {
