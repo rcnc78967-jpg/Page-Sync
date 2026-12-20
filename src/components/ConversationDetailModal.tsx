@@ -995,7 +995,7 @@ export function ConversationDetailModal({
             <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs text-amber-800 flex items-start gap-2">
               <Alert3D className="w-5 h-5 shrink-0 mt-0.5" />
               <span>
-                អ្នកមិនទាន់បានភ្ជាប់គណនី Facebook ក្នុង Session នេះទេ — កំពុងបង្ហាញទិន្នន័យសន្ទនាដែលបានរក្សាទុកក្នុងប្រព័ន្ធ (សម្រាប់រូបភាព វីដេអូ Voice និងការតបសារផ្ទាល់ សូមភ្ជាប់ Facebook ក្នុងទំព័រ «គ្រប់គ្រង Page»)។
+                អ្នកមិនទាន់បានភ្ជាប់គណនី Facebook ក្នុង Session នេះទេ — កំពុងបង្ហាញទិន្នន័យសន្ទនាដែលបានរក្សាទុកក្នុងប្រព័ន្ធ (សម្រាប់រូបភាព វីដេអូ Voice និងការតបសារផ្ទាល់ សូមភ្ជាប់ Facebook ក្នុងទំព័រ «ការកំណត់»)។
               </span>
             </div>
           ) : threadError ? (

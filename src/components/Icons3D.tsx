@@ -961,3 +961,46 @@ export function Smile3D({ className = 'w-5 h-5' }: Icon3DProps) {
   );
 }
 
+export function Settings3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="slate" className={className}>
+      {({ fgId, accentId }) => (
+        <>
+          <path
+            d="M20 9.5C20.9 9.5 21.7 9.6 22.3 9.9L22.9 12.1C23.6 12.4 24.3 12.8 24.9 13.3L27 12.4C27.9 13.2 28.6 14.2 29.1 15.3L27.5 16.9C27.7 17.6 27.8 18.4 27.8 19.2C27.8 20 27.7 20.8 27.5 21.5L29.1 23.1C28.6 24.2 27.9 25.2 27 26L24.9 25.1C24.3 25.6 23.6 26 22.9 26.3L22.3 28.5C21.6 28.8 20.8 28.9 20 28.9C19.2 28.9 18.4 28.8 17.7 28.5L17.1 26.3C16.4 26 15.7 25.6 15.1 25.1L13 26C12.1 25.2 11.4 24.2 10.9 23.1L12.5 21.5C12.3 20.8 12.2 20 12.2 19.2C12.2 18.4 12.3 17.6 12.5 16.9L10.9 15.3C11.4 14.2 12.1 13.2 13 12.4L15.1 13.3C15.7 12.8 16.4 12.4 17.1 12.1L17.7 9.9C18.3 9.6 19.1 9.5 20 9.5Z"
+            fill={`url(#${fgId})`}
+          />
+          <circle cx="20" cy="19.2" r="3.6" fill="#334155" />
+          <circle cx="20" cy="19.2" r="1.8" fill={`url(#${accentId})`} />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}
+
+export function Shield3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="emerald" className={className}>
+      {({ fgId, accentId }) => (
+        <>
+          <path
+            d="M20 8.5L29 12.2V18.8C29 24.1 25.2 28.3 20 30.2C14.8 28.3 11 24.1 11 18.8V12.2L20 8.5Z"
+            fill={`url(#${fgId})`}
+          />
+          <path
+            d="M20 11.2L26.2 13.7V18.5C26.2 22.3 23.6 25.3 20 26.8V11.2Z"
+            fill={`url(#${accentId})`}
+            opacity="0.55"
+          />
+          <path
+            d="M16.4 19.2L18.9 21.7L24 16.4"
+            stroke="#065F46"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}

@@ -617,7 +617,7 @@ export function AutoResponderReportView({
             <p className="text-xs text-slate-500">
               {fbConnected && hasLinkedFbPages
                 ? 'ប្រព័ន្ធនឹងទាញទិន្នន័យឈ្មោះដោយស្វ័យប្រវត្តិ ឬអ្នកអាចចុច «ទាញទិន្នន័យ FB» ខាងលើ។'
-                : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «គ្រប់គ្រង Page» ដើម្បីទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
+                : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
             </p>
           </div>
         ) : interactionViewMode === 'responders' ? (

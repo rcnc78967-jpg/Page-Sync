@@ -606,7 +606,7 @@ export function InteractionsView({
           <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
             {fbConnected && hasLinkedFbPages
               ? 'Live Sync នឹងទាញទិន្នន័យដោយស្វ័យប្រវត្តិ ឬអ្នកអាចចុចប៊ូតុង «ទាញឈ្មោះពី FB» ខាងលើដើម្បីទាញភ្លាមៗ។'
-              : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «គ្រប់គ្រង Page» ដើម្បីបើកការទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
+              : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីបើកការទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
           </p>
         </div>
       ) : viewMode === 'responders' ? (

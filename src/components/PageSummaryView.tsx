@@ -279,7 +279,7 @@ export function PageSummaryView({
               onClick={onNavigatePages}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg"
             >
-              ទៅកាន់ទំព័រគ្រប់គ្រង Page
+              ទៅកាន់ទំព័រការកំណត់
             </button>
           </div>
         ) : (

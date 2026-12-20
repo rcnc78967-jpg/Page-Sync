@@ -10,8 +10,9 @@ import {
   LivePulse3D,
   LogOut3D,
   Menu3D,
-  Pages3D,
   Reports3D,
+  Settings3D,
+  Shield3D,
   Users3D,
   Volume3D,
   Zap3D,
@@ -35,8 +36,10 @@ import { PageFormModal } from './components/PageFormModal';
 import { PageInteractionsModal } from './components/PageInteractionsModal';
 import { PageSummaryView } from './components/PageSummaryView';
 import { PagesView } from './components/PagesView';
+import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { ReportFormModal } from './components/ReportFormModal';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { APP_CREATOR, APP_VERSION } from './lib/appVersion';
 import {
   attachAudioUnlockListeners,
   isSoundAlertEnabled,
@@ -110,7 +113,8 @@ type ActiveTab =
   | 'chatbots'
   | 'reports'
   | 'interactions'
-  | 'pages';
+  | 'pages'
+  | 'privacy';
 
 const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
 const LIVE_SYNC_INTERVAL_MS = 20000;
@@ -179,7 +183,8 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => R
   { id: 'chatbots', label: 'Chat Bot', icon: Bot3D },
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: Reports3D },
   { id: 'interactions', label: 'កំណត់ត្រាមិន Reply', icon: Users3D },
-  { id: 'pages', label: 'គ្រប់គ្រង Page', icon: Pages3D },
+  { id: 'pages', label: 'ការកំណត់', icon: Settings3D },
+  { id: 'privacy', label: 'Privacy Policy', icon: Shield3D },
 ];
 
 function WorkspaceShell() {
@@ -1406,9 +1411,14 @@ function WorkspaceShell() {
               referrerPolicy="no-referrer"
               className="w-10 h-10 rounded-xl object-cover shrink-0"
             />
-            <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
-              PagePulse
-            </span>
+            <div className="min-w-0">
+              <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate block leading-tight">
+                PagePulse
+              </span>
+              <span className="text-[11px] font-mono text-slate-400 truncate block">
+                {APP_VERSION} · {APP_CREATOR}
+              </span>
+            </div>
           </div>
           <button
             type="button"
@@ -1477,6 +1487,29 @@ function WorkspaceShell() {
             <LogOut3D className="w-4 h-4" />
             <span>{signingOut ? 'កំពុងសម្អាត & ចាកចេញ...' : 'ចាកចេញពីគណនី'}</span>
           </button>
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('privacy');
+                setMobileNavOpen(false);
+              }}
+              className="hover:text-emerald-700 hover:underline truncate"
+            >
+              Privacy Policy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('privacy');
+                setMobileNavOpen(false);
+              }}
+              className="font-mono hover:text-blue-600 shrink-0"
+              title="មើលប្រវត្តិកំណែកម្មវិធី"
+            >
+              {APP_VERSION}
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1818,6 +1851,8 @@ function WorkspaceShell() {
               onInspectPageInteractions={(page) => setInspectInteractionsModal({ page })}
             />
           )}
+
+          {activeTab === 'privacy' && <PrivacyPolicyView />}
         </main>
       </div>
 
@@ -1934,6 +1969,41 @@ function WorkspaceShell() {
 }
 
 export default function App() {
+  const [showPublicPrivacy, setShowPublicPrivacy] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/privacy' || window.location.hash === '#privacy';
+  });
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setShowPublicPrivacy(
+        window.location.pathname === '/privacy' || window.location.hash === '#privacy',
+      );
+    };
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
+  }, []);
+
+  if (showPublicPrivacy) {
+    return (
+      <ErrorBoundary>
+        <div className="min-h-screen bg-slate-50 py-8 px-4 sm:px-6 lg:px-8">
+          <PrivacyPolicyView
+            backLabel="← ត្រឡប់ទៅទំព័រចូលប្រើប្រាស់"
+            onBack={() => {
+              window.history.replaceState(null, '', '/');
+              setShowPublicPrivacy(false);
+            }}
+          />
+        </div>
+      </ErrorBoundary>
+    );
+  }
+
   return (
     <ErrorBoundary>
       <AuthProvider>

@@ -1,8 +1,13 @@
 import type { CSSProperties } from 'react';
-import { Chat3D, Check3D, Comment3D, Google3D } from './Icons3D';
+import { Chat3D, Check3D, Comment3D, Google3D, Shield3D } from './Icons3D';
 import { useAuth } from '../contexts/AuthContext';
+import { APP_CREATOR, APP_VERSION } from '../lib/appVersion';
 
-export function LoginScreen() {
+interface LoginScreenProps {
+  onOpenPrivacy?: () => void;
+}
+
+export function LoginScreen({ onOpenPrivacy }: LoginScreenProps) {
   const { signInWithGoogle, signingIn, authError } = useAuth();
 
   return (
@@ -21,9 +26,14 @@ export function LoginScreen() {
                 referrerPolicy="no-referrer"
                 className="icon-3d-float w-12 h-12 rounded-xl object-cover shrink-0 shadow-md"
               />
-              <span className="text-lg font-bold tracking-tight whitespace-nowrap">
-                PagePulse
-              </span>
+              <div>
+                <span className="text-lg font-bold tracking-tight whitespace-nowrap block leading-tight">
+                  PagePulse
+                </span>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {APP_VERSION} · by {APP_CREATOR}
+                </span>
+              </div>
             </div>
 
             <h1 className="mt-8 text-2xl sm:text-3xl font-bold leading-snug tracking-tight" style={{ textWrap: 'balance' }}>
@@ -87,6 +97,30 @@ export function LoginScreen() {
           <p className="mt-6 text-xs text-slate-400 leading-relaxed">
             ទិន្នន័យរបស់អ្នកត្រូវបានការពារជាឯកជនសម្រាប់តែគណនីរបស់អ្នកប៉ុណ្ណោះ។
           </p>
+
+          <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            {onOpenPrivacy ? (
+              <button
+                type="button"
+                onClick={onOpenPrivacy}
+                className="inline-flex items-center gap-1.5 font-medium text-emerald-700 hover:text-emerald-800 hover:underline"
+              >
+                <Shield3D className="w-4 h-4 shrink-0" />
+                <span>Privacy Policy</span>
+              </button>
+            ) : (
+              <a
+                href="#privacy"
+                className="inline-flex items-center gap-1.5 font-medium text-emerald-700 hover:text-emerald-800 hover:underline"
+              >
+                <Shield3D className="w-4 h-4 shrink-0" />
+                <span>Privacy Policy</span>
+              </a>
+            )}
+            <span className="font-mono text-[11px] text-slate-400">
+              {APP_VERSION} · {APP_CREATOR}
+            </span>
+          </div>
         </div>
       </div>
     </div>
