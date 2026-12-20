@@ -182,8 +182,11 @@ export function evaluateResponse(
   }
 
   const startMs = item.occurredAt ? Date.parse(item.occurredAt) : Number.NaN;
-  const hasResponder = Boolean(item.responderName);
   const endMs = item.repliedAt ? Date.parse(item.repliedAt) : Number.NaN;
+  const customerRepliedAfterPage =
+    item.latestSenderRole === 'customer' ||
+    (!Number.isNaN(startMs) && !Number.isNaN(endMs) && startMs > endMs);
+  const hasResponder = Boolean(item.responderName) && !customerRepliedAfterPage;
 
   if (Number.isNaN(startMs)) {
     return {

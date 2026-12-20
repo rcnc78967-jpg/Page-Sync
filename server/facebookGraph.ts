@@ -2138,3 +2138,33 @@ export async function subscribePageToAppWebhook(
   return { ok: true };
 }
 
+export async function sendMessengerSenderAction(params: {
+  fbPageId: string;
+  pageAccessToken: string;
+  recipientId: string;
+  action: 'typing_on' | 'typing_off';
+}): Promise<{ ok: boolean }> {
+  const { fbPageId, pageAccessToken, recipientId, action } = params;
+  if (!NUMERIC_ID_REGEX.test(fbPageId) || !NUMERIC_ID_REGEX.test(recipientId)) {
+    return { ok: false };
+  }
+  const url = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/messages?${new URLSearchParams({
+    access_token: pageAccessToken,
+  }).toString()}`;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      recipient: { id: recipientId },
+      sender_action: action,
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (!resp.ok) {
+    return { ok: false };
+  }
+  const data = (await resp.json().catch(() => ({}))) as { error?: unknown };
+  return { ok: !data.error };
+}

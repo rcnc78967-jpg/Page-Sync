@@ -256,6 +256,24 @@ export async function fetchFacebookThread(params: {
   return body;
 }
 
+export async function sendMessengerTypingAction(params: {
+  fbPageId: string;
+  recipientId: string;
+  action: 'typing_on' | 'typing_off';
+}): Promise<void> {
+  if (!params.fbPageId || !params.recipientId) return;
+  try {
+    await fetch('/api/facebook/sender-action', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+  } catch {
+    // Non-fatal: typing indicator should never block sending the actual reply
+  }
+}
+
 export async function sendFacebookReply(params: {
   fbPageId: string;
   interactionType: 'chat' | 'comment';

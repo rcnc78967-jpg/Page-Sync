@@ -367,7 +367,7 @@ export function PageSummaryView({
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg whitespace-nowrap shrink-0"
                             >
                               <Users3D className="w-4 h-4" />
-                              <span>ឈ្មោះអ្នក Comment / Chat</span>
+                              <span>កំណត់ត្រាមិន Reply</span>
                               <span className="font-mono tabular-nums">
                                 ({formatNumber(interactionCount)})
                               </span>

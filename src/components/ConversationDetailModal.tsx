@@ -20,6 +20,7 @@ import {
 import {
   fetchFacebookThread,
   sendFacebookReply,
+  sendMessengerTypingAction,
   type ThreadAttachment,
   type ThreadDetailResult,
   type ThreadMessage,
@@ -499,27 +500,32 @@ export function ConversationDetailModal({
       return responderMsgs[responderMsgs.length - 1];
     })();
 
-    const inferredResponderName =
-      cleanPersonName(interaction.responderName, '') ||
-      cleanPersonName(latestOptimistic?.senderName, '') ||
-      cleanPersonName(firstReplyAfterCustomer?.senderName, '') ||
-      '';
-    const inferredRepliedAt =
-      interaction.repliedAt ||
-      firstReplyAfterCustomer?.createdTime ||
-      latestOptimistic?.createdTime ||
-      '';
-    const inferredReplyMessage =
-      interaction.replyMessage ||
-      latestOptimistic?.text ||
-      firstReplyAfterCustomer?.text ||
-      '';
+    const customerSpokeLast = interaction.latestSenderRole === 'customer' && !latestOptimistic;
+    const inferredResponderName = customerSpokeLast
+      ? ''
+      : cleanPersonName(latestOptimistic?.senderName, '') ||
+        cleanPersonName(interaction.responderName, '') ||
+        cleanPersonName(firstReplyAfterCustomer?.senderName, '') ||
+        '';
+    const inferredRepliedAt = customerSpokeLast
+      ? ''
+      : interaction.repliedAt ||
+        firstReplyAfterCustomer?.createdTime ||
+        latestOptimistic?.createdTime ||
+        '';
+    const inferredReplyMessage = customerSpokeLast
+      ? ''
+      : interaction.replyMessage ||
+        latestOptimistic?.text ||
+        firstReplyAfterCustomer?.text ||
+        '';
 
     return {
       ...interaction,
       responderName: inferredResponderName,
       repliedAt: inferredRepliedAt,
       replyMessage: inferredReplyMessage,
+      latestSenderRole: latestOptimistic ? 'responder' : interaction.latestSenderRole,
     };
   }, [interaction, displayMessages, optimisticReplies]);
 
@@ -555,11 +561,12 @@ export function ConversationDetailModal({
         message: text,
       });
 
+      const pageSenderName = displayPageName || cleanPersonName(sent.senderName, 'Facebook Page');
       const newMsg: ThreadMessage = {
         id: sent.id,
         senderRole: 'responder',
         senderId: fbPageId,
-        senderName: cleanPersonName(sent.senderName, displayPageName),
+        senderName: pageSenderName,
         text: sent.text,
         createdTime: sent.createdTime,
         attachments: [],
@@ -572,9 +579,12 @@ export function ConversationDetailModal({
         await recordInteractionReply(interaction.id, {
           text: sent.text,
           createdTime: sent.createdTime,
-          responderName: cleanPersonName(sent.senderName, displayPageName),
+          responderName: pageSenderName,
           responderId: fbPageId,
-          preserveExistingRepliedAt: interaction.repliedAt || undefined,
+          preserveExistingRepliedAt:
+            interaction.latestSenderRole === 'customer'
+              ? undefined
+              : interaction.repliedAt || undefined,
         });
       } catch (persistErr) {
         console.error('Failed to sync reply to Firestore:', persistErr);
@@ -592,7 +602,11 @@ export function ConversationDetailModal({
     (bot) => bot.isActive && (!bot.pageId || bot.pageId === interaction.pageId),
   );
 
-  const waitWithCountdown = (seconds: number, onTick: (remaining: number) => void): Promise<boolean> => {
+  const waitWithCountdown = (
+    seconds: number,
+    onTick: (remaining: number) => void,
+    typingParams?: { fbPageId: string; recipientId: string },
+  ): Promise<boolean> => {
     return new Promise((resolve) => {
       let remaining = Math.max(0, Math.round(seconds));
       if (remaining === 0 || botRunCancelRef.current) {
@@ -601,6 +615,14 @@ export function ConversationDetailModal({
       }
 
       onTick(remaining);
+
+      let elapsedSec = 0;
+      if (typingParams) {
+        void sendMessengerTypingAction({
+          ...typingParams,
+          action: 'typing_on',
+        });
+      }
 
       const finish = () => {
         if (botDelayTimerRef.current !== null) {
@@ -618,9 +640,17 @@ export function ConversationDetailModal({
           return;
         }
         remaining -= 1;
+        elapsedSec += 1;
         if (remaining <= 0) {
           finish();
         } else {
+          // Meta automatically expires typing_on after ~20s, so refresh every 15s
+          if (typingParams && elapsedSec % 15 === 0) {
+            void sendMessengerTypingAction({
+              ...typingParams,
+              action: 'typing_on',
+            });
+          }
           onTick(remaining);
         }
       }, 1000);
@@ -654,6 +684,12 @@ export function ConversationDetailModal({
     const warnings: string[] = [];
     let stoppedByError = '';
 
+    const typingParams =
+      !isComment && fbPageId && resolvedRecipientId
+        ? { fbPageId, recipientId: resolvedRecipientId }
+        : undefined;
+    let typingSent = false;
+
     try {
       for (let i = 0; i < runnableSteps.length; i++) {
         if (botRunCancelRef.current) break;
@@ -674,11 +710,16 @@ export function ConversationDetailModal({
         });
 
         if (delaySec > 0) {
-          const proceed = await waitWithCountdown(delaySec, (rem) => {
-            if (!botRunCancelRef.current) {
-              setActiveBotRun((cur) => (cur ? { ...cur, remainingSec: rem } : cur));
-            }
-          });
+          if (typingParams) typingSent = true;
+          const proceed = await waitWithCountdown(
+            delaySec,
+            (rem) => {
+              if (!botRunCancelRef.current) {
+                setActiveBotRun((cur) => (cur ? { ...cur, remainingSec: rem } : cur));
+              }
+            },
+            typingParams,
+          );
           if (!proceed || botRunCancelRef.current) break;
         }
 
@@ -705,6 +746,9 @@ export function ConversationDetailModal({
           attachments: payload.attachments,
         });
 
+        // Sending a real message automatically clears typing_on on Messenger
+        typingSent = false;
+
         const optimisticAtts: ThreadAttachment[] = (sent.sentParts || [])
           .filter((p) => p.type !== 'text' && p.url)
           .map((p) => ({
@@ -713,11 +757,12 @@ export function ConversationDetailModal({
             name: p.name,
           }));
 
+        const botPageSenderName = displayPageName || cleanPersonName(sent.senderName, 'Facebook Page');
         const newMsg: ThreadMessage = {
           id: sent.id,
           senderRole: 'responder',
           senderId: fbPageId,
-          senderName: cleanPersonName(sent.senderName, displayPageName),
+          senderName: botPageSenderName,
           text: sent.text,
           createdTime: sent.createdTime,
           attachments: optimisticAtts,
@@ -735,9 +780,12 @@ export function ConversationDetailModal({
             await recordInteractionReply(interaction.id, {
               text: sent.text || `[${label}]`,
               createdTime: sent.createdTime,
-              responderName: cleanPersonName(sent.senderName, displayPageName),
+              responderName: botPageSenderName,
               responderId: fbPageId,
-              preserveExistingRepliedAt: interaction.repliedAt || undefined,
+              preserveExistingRepliedAt:
+                interaction.latestSenderRole === 'customer'
+                  ? undefined
+                  : interaction.repliedAt || undefined,
             });
           } catch (persistErr) {
             console.error('Failed to sync bot reply to Firestore:', persistErr);
@@ -747,6 +795,12 @@ export function ConversationDetailModal({
     } catch (err) {
       stoppedByError = err instanceof Error ? err.message : `មិនអាចផ្ញើ Bot «${bot.title}» បានទេ។`;
     } finally {
+      if (typingSent && typingParams) {
+        void sendMessengerTypingAction({
+          ...typingParams,
+          action: 'typing_off',
+        });
+      }
       if (botDelayTimerRef.current !== null) {
         window.clearInterval(botDelayTimerRef.current);
         botDelayTimerRef.current = null;
@@ -830,7 +884,7 @@ export function ConversationDetailModal({
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
               <span className="inline-flex items-center gap-1.5">
                 <UserRound3D className="w-4 h-4 shrink-0" />
-                <span>អ្នកផ្ញើ:</span>
+                <span>អតិថិជន:</span>
                 <strong className="text-slate-900">{customerRealName}</strong>
               </span>
               <span className="text-slate-300" aria-hidden="true">
@@ -841,10 +895,10 @@ export function ConversationDetailModal({
                 <span>អ្នកឆ្លើយតប:</span>
                 <strong
                   className={
-                    effectiveInteraction.responderName ? 'text-emerald-700' : 'text-red-700'
+                    ev.isReplied ? 'text-emerald-700' : 'text-red-700'
                   }
                 >
-                  {effectiveInteraction.responderName ? responderRealName : 'មិនទាន់ឆ្លើយតប'}
+                  {ev.isReplied ? responderRealName : 'មិនទាន់ឆ្លើយតប'}
                 </strong>
               </span>
             </div>
@@ -896,7 +950,7 @@ export function ConversationDetailModal({
 
           <div className="animate-card-in card-hover-lift bg-white border border-slate-200/80 rounded-lg px-3 py-2" style={{ ['--stagger' as string]: 1 }}>
             <div className="text-[11px] text-slate-500 truncate">
-              {effectiveInteraction.responderName
+              {ev.isReplied
                 ? `${responderRealName} តបម៉ោង`
                 : 'អ្នកឆ្លើយតប តបម៉ោង'}
             </div>
@@ -1086,6 +1140,20 @@ export function ConversationDetailModal({
                   </div>
                 );
               })}
+              {activeBotRun && !activeBotRun.sending && activeBotRun.remainingSec > 0 && (
+                <div className="flex flex-col items-end">
+                  <div className="rounded-2xl rounded-tr-sm border border-purple-200 bg-purple-50 px-3.5 py-2 inline-flex items-center gap-2 text-xs text-purple-800 shadow-2xs">
+                    <span className="inline-flex items-center gap-1" aria-hidden="true">
+                      <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce [animation-delay:0ms]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce [animation-delay:150ms]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce [animation-delay:300ms]" />
+                    </span>
+                    <span className="font-medium">
+                      កំពុងវាយសារ... ({activeBotRun.stepLabel} ទី {activeBotRun.stepIndex + 1})
+                    </span>
+                  </div>
+                </div>
+              )}
               <div ref={messagesEndRef} />
             </div>
           )}
@@ -1121,12 +1189,25 @@ export function ConversationDetailModal({
                         <div className="text-xs font-bold text-purple-900 truncate">
                           កំពុងដំណើរការ Bot «{activeBotRun.botTitle}» — ជំហាន {activeBotRun.stepIndex + 1}/{activeBotRun.totalSteps} ({activeBotRun.stepLabel})
                         </div>
-                        <div className="text-[11px] text-purple-700">
-                          {activeBotRun.sending
-                            ? `កំពុងផ្ញើជំហានទី ${activeBotRun.stepIndex + 1} ទៅ Facebook...`
-                            : activeBotRun.remainingSec > 0
-                              ? `រង់ចាំ ${formatDelayKhmer(activeBotRun.remainingSec)} រួចផ្ញើជំហានទី ${activeBotRun.stepIndex + 1}...`
-                              : `កំពុងរៀបចំផ្ញើជំហានទី ${activeBotRun.stepIndex + 1}...`}
+                        <div className="text-[11px] text-purple-700 inline-flex items-center gap-1.5">
+                          {activeBotRun.sending ? (
+                            <span>កំពុងផ្ញើជំហានទី {activeBotRun.stepIndex + 1} ទៅ Facebook...</span>
+                          ) : activeBotRun.remainingSec > 0 ? (
+                            <>
+                              <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                                <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce [animation-delay:0ms]" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce [animation-delay:150ms]" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce [animation-delay:300ms]" />
+                              </span>
+                              <span>
+                                {interaction.interactionType === 'chat'
+                                  ? `កំពុងបង្ហាញសញ្ញា (...) ដល់អតិថិជន · ផ្ញើក្នុង ${formatDelayKhmer(activeBotRun.remainingSec)}`
+                                  : `រង់ចាំ ${formatDelayKhmer(activeBotRun.remainingSec)} រួចផ្ញើជំហានទី ${activeBotRun.stepIndex + 1}...`}
+                              </span>
+                            </>
+                          ) : (
+                            <span>កំពុងរៀបចំផ្ញើជំហានទី {activeBotRun.stepIndex + 1}...</span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1174,14 +1255,19 @@ export function ConversationDetailModal({
               {/* Quick-Reply Chat Bot Bar */}
               <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowBotStrip((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-blue-700"
-                  >
-                    <Bot3D className="w-4 h-4" />
-                    <span>Chat Bot ឆ្លើយរហ័ស ({availableBots.length})</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowBotStrip((v) => !v)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-blue-700"
+                    >
+                      <Bot3D className="w-4 h-4" />
+                      <span>Chat Bot ឆ្លើយរហ័ស ({availableBots.length})</span>
+                    </button>
+                    <span className="text-[11px] text-slate-500 truncate">
+                      អ្នកផ្ញើ: <strong className="text-blue-700 font-semibold">{displayPageName}</strong>
+                    </span>
+                  </div>
                   {onNavigateChatBots && (
                     <button
                       type="button"

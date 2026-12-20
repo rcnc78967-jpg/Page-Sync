@@ -5,7 +5,6 @@ import {
   Clock3D,
   Comment3D,
   Download3D,
-  ExternalLink3D,
   Eye3D,
   Link3D,
   LivePulse3D,
@@ -159,7 +158,7 @@ export function AutoResponderReportView({
     for (const item of filteredInteractions) {
       if (item.interactionType === 'chat') chat += 1;
       else comment += 1;
-      if (item.responderName || item.replyToName) replied += 1;
+      if (evaluateResponse(item, nowMs).isReplied) replied += 1;
     }
     return {
       total: filteredInteractions.length,
@@ -170,12 +169,12 @@ export function AutoResponderReportView({
       slow: responseStats.slowCount,
       missed: responseStats.missedCount,
     };
-  }, [filteredInteractions, responseStats]);
+  }, [filteredInteractions, responseStats, nowMs]);
 
   const scopedInteractions = useMemo(() => {
     if (interactionTypeFilter === 'all') return filteredInteractions;
     if (interactionTypeFilter === 'replied') {
-      return filteredInteractions.filter((item) => Boolean(item.responderName || item.replyToName));
+      return filteredInteractions.filter((item) => evaluateResponse(item, nowMs).isReplied);
     }
     if (
       interactionTypeFilter === 'fast' ||
@@ -196,8 +195,8 @@ export function AutoResponderReportView({
   );
 
   const unrepliedItems = useMemo(
-    () => scopedInteractions.filter((item) => !item.replyToName && !item.responderName),
-    [scopedInteractions],
+    () => scopedInteractions.filter((item) => !evaluateResponse(item, nowMs).isReplied),
+    [scopedInteractions, nowMs],
   );
 
   const personSummaries = useMemo(() => {
@@ -823,23 +822,23 @@ export function AutoResponderReportView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-5">ឈ្មោះអតិថិជន</th>
-                  <th className="py-2.5 px-4">ឈ្មោះ Page</th>
-                  <th className="py-2.5 px-4 text-right">Comment</th>
-                  <th className="py-2.5 px-4 text-right">Chat</th>
-                  <th className="py-2.5 px-4 text-right">សរុប</th>
-                  <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
-                  <th className="py-2.5 px-4">រយៈពេល & ល្បឿនឆ្លើយតប</th>
-                  <th className="py-2.5 px-4">សារចុងក្រោយ</th>
-                  <th className="py-2.5 px-4">ពេលវេលាចុងក្រោយ</th>
-                  <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
+                  <th className="py-2.5 px-3">ឈ្មោះអតិថិជន</th>
+                  <th className="py-2.5 px-3">ឈ្មោះ Page</th>
+                  <th className="py-2.5 px-3">មើលលម្អិត</th>
+                  <th className="py-2.5 px-2 text-right">Comment</th>
+                  <th className="py-2.5 px-2 text-right">Chat</th>
+                  <th className="py-2.5 px-2 text-right">សរុប</th>
+                  <th className="py-2.5 px-3">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
+                  <th className="py-2.5 px-3">រយៈពេល & ល្បឿនឆ្លើយតប</th>
+                  <th className="py-2.5 px-3">សារចុងក្រោយ</th>
+                  <th className="py-2.5 px-3">ពេលវេលាចុងក្រោយ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {personSummaries.map((person, idx) => {
                   const ev = evaluateResponse(person.latestItem, nowMs);
                   const responderDisplay = cleanRealName(
-                    person.latestResponderName,
+                    person.latestItem.responderName || person.latestResponderName,
                     person.pageName,
                   );
                   return (
@@ -848,23 +847,37 @@ export function AutoResponderReportView({
                       className="animate-row-in list-row-animated"
                       style={{ ['--stagger' as string]: idx }}
                     >
-                      <td className="py-2.5 px-5 font-medium text-slate-900 whitespace-nowrap">
+                      <td className="py-2.5 px-3 font-medium text-slate-900 whitespace-nowrap">
                         {person.actorName}
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-xs text-slate-700 whitespace-nowrap">
                         {person.pageName}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onInspectConversation(person.latestItem)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md whitespace-nowrap"
+                        >
+                          <Eye3D className="w-4 h-4" />
+                          <span>មើលលម្អិត</span>
+                        </button>
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-teal-700">
                         {formatNumber(person.commentCount)}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
+                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-blue-700">
                         {formatNumber(person.chatCount)}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
+                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-medium text-slate-900">
                         {formatNumber(person.totalCount)}
                       </td>
-                      <td className="py-2.5 px-4 text-xs whitespace-nowrap">
-                        {person.latestResponderName ? (
+                      <td className="py-2.5 px-3 text-xs whitespace-nowrap">
+                        {person.latestItem.replyToName ? (
+                          <span className="text-indigo-700">
+                            ឆ្លើយតបទៅ {person.latestItem.replyToName}
+                          </span>
+                        ) : ev.isReplied ? (
                           <div className="space-y-0.5">
                             <div className="font-semibold text-emerald-700">{responderDisplay}</div>
                             {ev.replyTimeFull && (
@@ -873,10 +886,6 @@ export function AutoResponderReportView({
                               </div>
                             )}
                           </div>
-                        ) : person.latestReplyToName ? (
-                          <span className="text-indigo-700">
-                            ឆ្លើយតបទៅ {person.latestReplyToName}
-                          </span>
                         ) : (
                           <div className="space-y-0.5">
                             <div className="font-semibold text-red-700">មិនទាន់ឆ្លើយតប</div>
@@ -888,10 +897,10 @@ export function AutoResponderReportView({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-xs whitespace-nowrap">
                         <ResponseSpeedCell evaluation={ev} />
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-600 max-w-xs">
+                      <td className="py-2.5 px-3 text-xs text-slate-600 max-w-xs">
                         <InteractionContentCell
                           item={person.latestItem}
                           onPreviewMedia={onPreviewMedia}
@@ -899,31 +908,8 @@ export function AutoResponderReportView({
                           maxWidthClass="max-w-xs"
                         />
                       </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
+                      <td className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
                         {formatExactDateTime(person.latestOccurredAt, person.latestDate)}
-                      </td>
-                      <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onInspectConversation(person.latestItem)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md whitespace-nowrap"
-                          >
-                            <Eye3D className="w-4 h-4" />
-                            <span>មើលលម្អិត</span>
-                          </button>
-                          {person.latestPermalink && (
-                            <a
-                              href={person.latestPermalink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn-animated inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
-                            >
-                              <span>មើល Post</span>
-                              <ExternalLink3D className="w-3.5 h-3.5" />
-                            </a>
-                          )}
-                        </div>
                       </td>
                     </tr>
                   );
@@ -936,15 +922,14 @@ export function AutoResponderReportView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-5">ថ្ងៃ និងម៉ោងផ្ញើ</th>
-                  <th className="py-2.5 px-4">ឈ្មោះ Page</th>
-                  <th className="py-2.5 px-4">ប្រភេទ</th>
-                  <th className="py-2.5 px-4">មើលលម្អិត</th>
-                  <th className="py-2.5 px-4">ឈ្មោះអតិថិជន</th>
-                  <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
-                  <th className="py-2.5 px-4">រយៈពេល & ល្បឿនឆ្លើយតប</th>
-                  <th className="py-2.5 px-4">ខ្លឹមសារ Comment / Chat</th>
-                  <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
+                  <th className="py-2.5 px-3">ថ្ងៃ និងម៉ោងផ្ញើ</th>
+                  <th className="py-2.5 px-3">ឈ្មោះ Page</th>
+                  <th className="py-2.5 px-2.5">ប្រភេទ</th>
+                  <th className="py-2.5 px-2.5">មើលលម្អិត</th>
+                  <th className="py-2.5 px-3">ឈ្មោះអតិថិជន</th>
+                  <th className="py-2.5 px-3">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
+                  <th className="py-2.5 px-3">រយៈពេល & ល្បឿនឆ្លើយតប</th>
+                  <th className="py-2.5 px-3">ខ្លឹមសារ Comment / Chat</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -958,13 +943,13 @@ export function AutoResponderReportView({
                       className="animate-row-in list-row-animated"
                       style={{ ['--stagger' as string]: idx }}
                     >
-                      <td className="py-2.5 px-5 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
+                      <td className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums text-xs text-slate-600">
                         {ev.customerTimeFull}
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-xs text-slate-700 whitespace-nowrap">
                         {displayPageName}
                       </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
                         {item.interactionType === 'chat' ? (
                           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
                             <Chat3D className="w-4 h-4" />
@@ -977,7 +962,7 @@ export function AutoResponderReportView({
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => onInspectConversation(item)}
@@ -987,7 +972,7 @@ export function AutoResponderReportView({
                           <span>មើលលម្អិត</span>
                         </button>
                       </td>
-                      <td className="py-2.5 px-4 whitespace-nowrap">
+                      <td className="py-2.5 px-3 whitespace-nowrap">
                         <div className="font-medium text-slate-900">
                           {cleanRealName(item.actorName, 'អតិថិជន')}
                         </div>
@@ -997,8 +982,10 @@ export function AutoResponderReportView({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 text-xs max-w-[220px]">
-                        {item.responderName ? (
+                      <td className="py-2.5 px-3 text-xs max-w-[200px]">
+                        {item.replyToName ? (
+                          <span className="text-indigo-700">ឆ្លើយតបទៅ {item.replyToName}</span>
+                        ) : ev.isReplied ? (
                           <div className="space-y-0.5">
                             <div className="font-semibold text-emerald-700 truncate">
                               {responderDisplay}
@@ -1017,8 +1004,6 @@ export function AutoResponderReportView({
                               </div>
                             )}
                           </div>
-                        ) : item.replyToName ? (
-                          <span className="text-indigo-700">សកម្មភាពឆ្លើយតប</span>
                         ) : (
                           <div className="space-y-0.5">
                             <div className="text-red-700 font-semibold">មិនទាន់ឆ្លើយតប</div>
@@ -1030,33 +1015,16 @@ export function AutoResponderReportView({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-xs whitespace-nowrap">
                         <ResponseSpeedCell evaluation={ev} />
                       </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-600 max-w-sm">
+                      <td className="py-2.5 px-3 text-xs text-slate-600 max-w-[220px]">
                         <InteractionContentCell
                           item={item}
                           onPreviewMedia={onPreviewMedia}
                           fbConnected={fbConnected}
-                          maxWidthClass="max-w-sm"
+                          maxWidthClass="max-w-[220px]"
                         />
-                      </td>
-                      <td className="py-2.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          {item.permalinkUrl ? (
-                            <a
-                              href={item.permalinkUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn-animated inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
-                            >
-                              <span>មើល Post</span>
-                              <ExternalLink3D className="w-3.5 h-3.5" />
-                            </a>
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </div>
                       </td>
                     </tr>
                   );

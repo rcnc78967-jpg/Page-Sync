@@ -23,6 +23,7 @@ import {
   fetchManagedPages,
   isMetaRateLimitErrorMessage,
   sendInteractionReply,
+  sendMessengerSenderAction,
   subscribePageToAppWebhook,
   type DailyPageMetricResult,
   type ManagedFacebookAssetsResult,
@@ -174,19 +175,33 @@ function mergeWebhookInteractions(
     const whTime = wh.repliedAt || wh.occurredAt;
     const exTime = existing.repliedAt || existing.occurredAt;
     if (whTime > exTime) {
-      byExternalId.set(wh.externalId, {
-        ...existing,
-        message: wh.message || existing.message,
-        responderId: wh.responderId || existing.responderId,
-        responderName: wh.responderName || existing.responderName,
-        replyMessage: wh.replyMessage || existing.replyMessage,
-        repliedAt: wh.repliedAt || existing.repliedAt,
-        latestSenderRole: wh.latestSenderRole || existing.latestSenderRole,
-        latestSenderName:
-          wh.latestSenderRole === 'customer'
-            ? existing.actorName || wh.latestSenderName
-            : wh.latestSenderName || existing.latestSenderName,
-      });
+      if (wh.latestSenderRole === 'customer') {
+        byExternalId.set(wh.externalId, {
+          ...existing,
+          message: wh.message || existing.message,
+          occurredAt: wh.occurredAt,
+          date: wh.date || existing.date,
+          responderId: '',
+          responderName: '',
+          replyMessage: '',
+          repliedAt: '',
+          mediaType: wh.mediaType || existing.mediaType,
+          mediaUrl: wh.mediaUrl || existing.mediaUrl,
+          latestSenderRole: 'customer',
+          latestSenderName: existing.actorName || wh.latestSenderName,
+        });
+      } else {
+        byExternalId.set(wh.externalId, {
+          ...existing,
+          message: wh.message || existing.message,
+          responderId: wh.responderId || existing.responderId,
+          responderName: wh.responderName || existing.responderName,
+          replyMessage: wh.replyMessage || existing.replyMessage,
+          repliedAt: wh.repliedAt || existing.repliedAt,
+          latestSenderRole: wh.latestSenderRole || existing.latestSenderRole,
+          latestSenderName: wh.latestSenderName || existing.latestSenderName,
+        });
+      }
     }
   }
   return Array.from(byExternalId.values()).sort((a, b) =>
@@ -1190,6 +1205,57 @@ export function createApiApp() {
         error:
           err instanceof Error ? err.message : 'មិនអាចផ្ញើសារឆ្លើយតបទៅ Facebook បានទេ។',
       });
+    }
+  });
+
+  // 8b. Show Messenger typing indicator ("...") while Bot waits between steps
+  app.post('/api/facebook/sender-action', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    const body = req.body as {
+      fbPageId?: unknown;
+      recipientId?: unknown;
+      action?: unknown;
+    };
+    const fbPageId = typeof body.fbPageId === 'string' ? body.fbPageId.trim() : '';
+    const recipientId = typeof body.recipientId === 'string' ? body.recipientId.trim() : '';
+    const action =
+      body.action === 'typing_on'
+        ? 'typing_on'
+        : body.action === 'typing_off'
+          ? 'typing_off'
+          : null;
+
+    if (!NUMERIC_ID_REGEX.test(fbPageId) || !NUMERIC_ID_REGEX.test(recipientId) || !action) {
+      res.status(400).json({ error: 'Invalid sender action payload' });
+      return;
+    }
+
+    const pageSecret = session.pages.get(fbPageId);
+    if (!pageSecret) {
+      res.status(403).json({ error: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។' });
+      return;
+    }
+
+    try {
+      const result = await sendMessengerSenderAction({
+        fbPageId,
+        pageAccessToken: pageSecret.pageAccessToken,
+        recipientId,
+        action,
+      });
+      res.json(result);
+    } catch {
+      res.json({ ok: false });
     }
   });
 

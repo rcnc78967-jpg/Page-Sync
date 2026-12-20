@@ -174,11 +174,11 @@ function saveDismissedAlertIds(uid: string, ids: Set<string>): void {
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => ReactNode }[] = [
   { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ', icon: Dashboard3D },
   { id: 'page-summary', label: 'សង្ខេបតាម Page នីមួយៗ', icon: Briefcase3D },
-  { id: 'auto-reports', label: 'របាយការណ៍ថ្ងៃថ្មី (ស្វ័យប្រវត្តិ)', icon: Zap3D },
-  { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប (ស្វ័យប្រវត្តិ)', icon: Clock3D },
-  { id: 'chatbots', label: 'Chat Bot (សារគំរូ)', icon: Bot3D },
+  { id: 'auto-reports', label: 'របាយការណ៍ថ្ងៃថ្មី', icon: Zap3D },
+  { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប', icon: Clock3D },
+  { id: 'chatbots', label: 'Chat Bot', icon: Bot3D },
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: Reports3D },
-  { id: 'interactions', label: 'ឈ្មោះអ្នក Comment / Chat', icon: Users3D },
+  { id: 'interactions', label: 'កំណត់ត្រាមិន Reply', icon: Users3D },
   { id: 'pages', label: 'គ្រប់គ្រង Page', icon: Pages3D },
 ];
 
