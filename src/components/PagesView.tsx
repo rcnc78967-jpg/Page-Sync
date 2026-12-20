@@ -3,11 +3,11 @@ import {
   Check3D,
   Edit3D,
   FilePlus3D,
-  FolderPlus3D,
   Link3D,
   Pause3D,
   Trash3D,
   Users3D,
+  Volume3D,
 } from './Icons3D';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
@@ -37,7 +37,8 @@ interface PagesViewProps {
   onImportAllFbPages: () => Promise<void>;
   onSyncNow: (days: number) => Promise<void>;
   onToggleAutoSync: (page: FacebookPage) => Promise<void>;
-  onOpenNewPage: () => void;
+  soundAlertEnabled: boolean;
+  onToggleSoundAlert: () => Promise<void>;
   onEditPage: (page: FacebookPage) => void;
   onToggleActive: (page: FacebookPage) => Promise<void>;
   onRequestDeletePage: (page: FacebookPage) => void;
@@ -63,7 +64,8 @@ export function PagesView({
   onImportAllFbPages,
   onSyncNow,
   onToggleAutoSync,
-  onOpenNewPage,
+  soundAlertEnabled,
+  onToggleSoundAlert,
   onEditPage,
   onToggleActive,
   onRequestDeletePage,
@@ -103,8 +105,57 @@ export function PagesView({
       />
 
       <div
-        className="animate-card-in flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+        className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
         style={{ '--stagger': 1 } as CSSProperties}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              soundAlertEnabled
+                ? 'bg-purple-50 border-purple-200'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <Volume3D className={`w-5 h-5 ${soundAlertEnabled ? '' : 'opacity-45'}`} />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+              សំឡេងជូនដំណឹង Chat ថ្មី
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              បើក ឬបិទសំឡេងលោតប្រាប់ពេលមានអតិថិជនផ្ញើ Chat ថ្មីដំបូងចូល
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void onToggleSoundAlert()}
+          aria-pressed={soundAlertEnabled}
+          className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors ${
+            soundAlertEnabled
+              ? 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <span
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+              soundAlertEnabled ? 'bg-purple-600' : 'bg-slate-300'
+            }`}
+            aria-hidden="true"
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                soundAlertEnabled ? 'translate-x-4.5' : 'translate-x-1'
+              }`}
+            />
+          </span>
+          <span>{soundAlertEnabled ? 'សំឡេង Chat ថ្មី: បើក' : 'សំឡេង Chat ថ្មី: បិទ'}</span>
+        </button>
+      </div>
+
+      <div
+        className="animate-card-in flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+        style={{ '--stagger': 2 } as CSSProperties}
       >
         <div>
           <h2 className="text-base font-semibold text-slate-900">
@@ -114,24 +165,16 @@ export function PagesView({
             គ្រប់គ្រងឈ្មោះ Page គោលដៅប្រចាំថ្ងៃ និងការភ្ជាប់ទាញទិន្នន័យស្វ័យប្រវត្តិ
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onOpenNewPage}
-          className="btn-animated inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto shadow-sm"
-        >
-          <FolderPlus3D className="w-4 h-4" />
-          បន្ថែម Page ថ្មី
-        </button>
       </div>
 
       {pages.length === 0 ? (
         <div
           className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-10 text-center"
-          style={{ '--stagger': 2 } as CSSProperties}
+          style={{ '--stagger': 3 } as CSSProperties}
         >
           <p className="text-sm font-medium text-slate-800">មិនទាន់មាន Page Facebook នៅឡើយទេ</p>
           <p className="text-xs text-slate-500 mt-1">
-            សូមភ្ជាប់គណនី Facebook ខាងលើ ឬចុច «បន្ថែម Page ថ្មី» ដើម្បីចាប់ផ្ដើមតាមដាន។
+            សូមភ្ជាប់គណនី Facebook ខាងលើ ដើម្បីចាប់ផ្ដើមតាមដាន។
           </p>
         </div>
       ) : (

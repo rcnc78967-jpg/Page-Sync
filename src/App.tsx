@@ -6,15 +6,12 @@ import {
   Clock3D,
   Close3D,
   Dashboard3D,
-  FilePlus3D,
   LivePulse3D,
-  LogOut3D,
   Menu3D,
   Reports3D,
   Settings3D,
   Shield3D,
   Users3D,
-  Volume3D,
   Zap3D,
   type Icon3DProps,
 } from './components/Icons3D';
@@ -38,6 +35,7 @@ import { PageSummaryView } from './components/PageSummaryView';
 import { PagesView } from './components/PagesView';
 import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { ReportFormModal } from './components/ReportFormModal';
+import { ProfileMenuButton } from './components/ProfileMenuButton';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { APP_CREATOR, APP_VERSION } from './lib/appVersion';
 import {
@@ -1456,38 +1454,9 @@ function WorkspaceShell() {
           })}
         </nav>
 
-        {/* Pinned User Profile & Sign Out Footer */}
-        <div className="p-4 border-t border-slate-200 bg-white shrink-0">
-          <div className="flex items-center gap-3">
-            {user.photoURL ? (
-              <img
-                src={user.photoURL}
-                alt={user.displayName || 'User avatar'}
-                referrerPolicy="no-referrer"
-                className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-              />
-            ) : (
-              <div className="w-9 h-9 rounded-full bg-slate-200 text-slate-700 text-xs font-semibold flex items-center justify-center shrink-0">
-                {userInitial}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-slate-900 truncate">
-                {user.displayName || 'អ្នកប្រើប្រាស់'}
-              </div>
-              <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            disabled={signingOut}
-            className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200/70 rounded-lg whitespace-nowrap disabled:opacity-60"
-          >
-            <LogOut3D className="w-4 h-4" />
-            <span>{signingOut ? 'កំពុងសម្អាត & ចាកចេញ...' : 'ចាកចេញពីគណនី'}</span>
-          </button>
-          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+        {/* Pinned Sidebar Footer */}
+        <div className="px-4 py-3 border-t border-slate-200 bg-white shrink-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
             <button
               type="button"
               onClick={() => {
@@ -1537,23 +1506,7 @@ function WorkspaceShell() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => void handleToggleSoundAlert()}
-              title="បើក ឬបិទសំឡេងលោតប្រាប់ពេលមាន Chat ថ្មីដំបូងចូល"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
-                soundAlertEnabled
-                  ? 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
-                  : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <Volume3D className={`w-4 h-4 ${soundAlertEnabled ? '' : 'opacity-45'}`} />
-              <span className="hidden md:inline">
-                {soundAlertEnabled ? 'សំឡេង Chat ថ្មី: បើក' : 'សំឡេង Chat ថ្មី: បិទ'}
-              </span>
-            </button>
-
+          <div className="flex items-center gap-3 shrink-0">
             {fbStatus?.connected && hasAutoSyncPages && (
               <button
                 type="button"
@@ -1581,14 +1534,14 @@ function WorkspaceShell() {
                 </span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleOpenLogReport()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 whitespace-nowrap shrink-0 shadow-xs"
-            >
-              <FilePlus3D className="w-5 h-5" />
-              <span>កត់ត្រារបាយការណ៍ថ្ងៃនេះ</span>
-            </button>
+            <ProfileMenuButton
+              displayName={user.displayName}
+              email={user.email}
+              photoURL={user.photoURL}
+              initial={userInitial}
+              signingOut={signingOut}
+              onSignOut={handleSignOut}
+            />
           </div>
         </header>
 
@@ -1843,7 +1796,8 @@ function WorkspaceShell() {
                   void subscribeFacebookWebhooks([page.fbPageId]).catch(() => undefined);
                 }
               }}
-              onOpenNewPage={() => setPageModalState({ isOpen: true, editingPage: null })}
+              soundAlertEnabled={soundAlertEnabled}
+              onToggleSoundAlert={handleToggleSoundAlert}
               onEditPage={(page) => setPageModalState({ isOpen: true, editingPage: page })}
               onToggleActive={(page) => togglePageActive(page.id, !page.isActive)}
               onRequestDeletePage={(page) => setDeleteTarget({ kind: 'page', page })}
