@@ -42,6 +42,13 @@ import {
   unregisterSseClient,
   verifyMetaWebhookSignature,
 } from './realtimeHub.ts';
+import {
+  createSignedCloudinaryUpload,
+  getCloudinaryConfig,
+  isCloudinaryConfigured,
+  verifyFirebaseIdToken,
+  type CloudinaryUploadKind,
+} from './cloudinary.ts';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
 const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token';
@@ -1184,6 +1191,55 @@ export function createApiApp() {
           err instanceof Error ? err.message : 'មិនអាចផ្ញើសារឆ្លើយតបទៅ Facebook បានទេ។',
       });
     }
+  });
+
+  // 9. Cloudinary direct signed upload status & signature routes
+  app.get('/api/cloudinary/status', (_req, res) => {
+    res.json({ configured: isCloudinaryConfigured() });
+  });
+
+  app.post('/api/cloudinary/sign', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+
+    const config = getCloudinaryConfig();
+    if (!config) {
+      res.status(503).json({
+        error:
+          'Cloudinary មិនទាន់ត្រូវបានកំណត់នៅលើ Server ទេ។ សូមបន្ថែម CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY និង CLOUDINARY_API_SECRET ក្នុង Secrets / Vercel Environment Variables។',
+      });
+      return;
+    }
+
+    // Require either a verified Firebase Auth ID token or an active Facebook OAuth session
+    const fbSession = getSession(req.cookies?.[SESSION_COOKIE_NAME] as string | undefined);
+    const firebaseUser = await verifyFirebaseIdToken(req.headers.authorization);
+
+    const isFirebaseAuthorized = Boolean(firebaseUser && firebaseUser.emailVerified);
+    if (!isFirebaseAuthorized && !fbSession) {
+      res.status(401).json({
+        error: 'សូមចូលគណនី (Google Login) ឬភ្ជាប់ Facebook ជាមុនសិន ដើម្បី Upload ឯកសារ។',
+      });
+      return;
+    }
+
+    const rawKind = (req.body as { kind?: unknown } | undefined)?.kind;
+    const kind: CloudinaryUploadKind | null =
+      rawKind === 'image' || rawKind === 'audio' || rawKind === 'video' ? rawKind : null;
+    if (!kind) {
+      res.status(400).json({ error: 'ប្រភេទឯកសារមិនត្រឹមត្រូវទេ (image, audio, ឬ video)។' });
+      return;
+    }
+
+    const ownerKey = firebaseUser?.uid || fbSession?.sid || 'shared';
+    const signed = createSignedCloudinaryUpload({
+      config,
+      kind,
+      ownerKey,
+    });
+    res.json(signed);
   });
 
   app.use(

@@ -33,6 +33,10 @@ import {
   stepTypeLabel,
 } from '../lib/botMedia';
 import {
+  fetchCloudinaryStatus,
+  uploadMediaToCloudinary,
+} from '../lib/cloudinaryApi';
+import {
   SCHEMA_LIMITS,
   type ChatBot,
   type ChatBotInput,
@@ -123,6 +127,18 @@ export function ChatBotsView({
   const [formError, setFormError] = useState<string | null>(null);
   const [activeEmojiStepId, setActiveEmojiStepId] = useState<string | null>(null);
   const [processingStepId, setProcessingStepId] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [cloudinaryReady, setCloudinaryReady] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchCloudinaryStatus().then((ready) => {
+      if (active) setCloudinaryReady(ready);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Built-in Microphone voice recorder scoped to one step at a time
   const [recordingStepId, setRecordingStepId] = useState<string | null>(null);
@@ -197,7 +213,9 @@ export function ChatBotsView({
     setDelayUnits(initDelayUnits(next.steps));
     setFormError(null);
     setActiveEmojiStepId(null);
+    setUploadProgress(0);
     setModalOpen(true);
+    void fetchCloudinaryStatus().then(setCloudinaryReady);
   };
 
   const openEditModal = (bot: ChatBot) => {
@@ -208,7 +226,9 @@ export function ChatBotsView({
     setDelayUnits(initDelayUnits(next.steps));
     setFormError(null);
     setActiveEmojiStepId(null);
+    setUploadProgress(0);
     setModalOpen(true);
+    void fetchCloudinaryStatus().then(setCloudinaryReady);
   };
 
   const closeModal = () => {
@@ -310,19 +330,36 @@ export function ChatBotsView({
     e.target.value = '';
     if (!file) return;
     setProcessingStepId(stepId);
+    setUploadProgress(0);
     setFormError(null);
     try {
-      const dataUrl = await compressImageToDataUrl(file);
-      updateStep(stepId, (s) => ({
-        ...s,
-        dataUrl,
-        url: '',
-        name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
-      }));
+      if (cloudinaryReady) {
+        const uploaded = await uploadMediaToCloudinary({
+          file,
+          filename: file.name,
+          kind: 'image',
+          onProgress: setUploadProgress,
+        });
+        updateStep(stepId, (s) => ({
+          ...s,
+          dataUrl: '',
+          url: uploaded.url,
+          name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+        }));
+      } else {
+        const dataUrl = await compressImageToDataUrl(file);
+        updateStep(stepId, (s) => ({
+          ...s,
+          dataUrl,
+          url: '',
+          name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+        }));
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'មិនអាចរៀបចំរូបភាពបានទេ។');
     } finally {
       setProcessingStepId(null);
+      setUploadProgress(0);
     }
   };
 
@@ -331,19 +368,70 @@ export function ChatBotsView({
     e.target.value = '';
     if (!file) return;
     setProcessingStepId(stepId);
+    setUploadProgress(0);
     setFormError(null);
     try {
-      const dataUrl = await readAudioFileToDataUrl(file);
-      updateStep(stepId, (s) => ({
-        ...s,
-        dataUrl,
-        url: '',
-        name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
-      }));
+      if (cloudinaryReady) {
+        const uploaded = await uploadMediaToCloudinary({
+          file,
+          filename: file.name,
+          kind: 'audio',
+          onProgress: setUploadProgress,
+        });
+        updateStep(stepId, (s) => ({
+          ...s,
+          dataUrl: '',
+          url: uploaded.url,
+          name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+        }));
+      } else {
+        const dataUrl = await readAudioFileToDataUrl(file);
+        updateStep(stepId, (s) => ({
+          ...s,
+          dataUrl,
+          url: '',
+          name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+        }));
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'មិនអាចរៀបចំឯកសារសំឡេងបានទេ។');
     } finally {
       setProcessingStepId(null);
+      setUploadProgress(0);
+    }
+  };
+
+  const handleVideoFile = async (stepId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!cloudinaryReady) {
+      setFormError(
+        'សូមកំណត់ CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY និង CLOUDINARY_API_SECRET ក្នុង Secrets / Vercel ជាមុនសិន ដើម្បី Upload វីដេអូផ្ទាល់។',
+      );
+      return;
+    }
+    setProcessingStepId(stepId);
+    setUploadProgress(0);
+    setFormError(null);
+    try {
+      const uploaded = await uploadMediaToCloudinary({
+        file,
+        filename: file.name,
+        kind: 'video',
+        onProgress: setUploadProgress,
+      });
+      updateStep(stepId, (s) => ({
+        ...s,
+        dataUrl: '',
+        url: uploaded.url,
+        name: s.name || file.name.replace(/\.[^.]+$/, '').slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+      }));
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'មិនអាច Upload វីដេអូទៅ Cloudinary បានទេ។');
+    } finally {
+      setProcessingStepId(null);
+      setUploadProgress(0);
     }
   };
 
@@ -384,19 +472,37 @@ export function ChatBotsView({
         stopStream();
         if (blob.size === 0) return;
         setProcessingStepId(targetId);
+        setUploadProgress(0);
         try {
-          const dataUrl = await readAudioFileToDataUrl(blob, rawMime);
           const ext = rawMime.includes('mp4') ? 'm4a' : rawMime.includes('ogg') ? 'ogg' : 'webm';
-          updateStep(targetId, (s) => ({
-            ...s,
-            dataUrl,
-            url: '',
-            name: `voice_${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${ext}`,
-          }));
+          const fileName = `voice_${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${ext}`;
+          if (cloudinaryReady) {
+            const uploaded = await uploadMediaToCloudinary({
+              file: blob,
+              filename: fileName,
+              kind: 'audio',
+              onProgress: setUploadProgress,
+            });
+            updateStep(targetId, (s) => ({
+              ...s,
+              dataUrl: '',
+              url: uploaded.url,
+              name: fileName,
+            }));
+          } else {
+            const dataUrl = await readAudioFileToDataUrl(blob, rawMime);
+            updateStep(targetId, (s) => ({
+              ...s,
+              dataUrl,
+              url: '',
+              name: fileName,
+            }));
+          }
         } catch (err) {
           setFormError(err instanceof Error ? err.message : 'មិនអាចរក្សាទុកសំឡេងថតបានទេ។');
         } finally {
           setProcessingStepId(null);
+          setUploadProgress(0);
         }
       };
 
@@ -836,6 +942,27 @@ export function ChatBotsView({
                 </div>
               )}
 
+              {cloudinaryReady === true && (
+                <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center gap-2">
+                  <Check3D className="w-4 h-4 shrink-0" />
+                  <span>
+                    Cloudinary បានភ្ជាប់រួចរាល់ — អាច Upload វីដេអូ (≤ 25 MB), រូបភាព និងសំឡេងផ្ទាល់នៅទីនេះបានភ្លាមៗ (មិនស៊ីទំហំ Firestore ឡើយ)។
+                  </span>
+                </div>
+              )}
+
+              {cloudinaryReady === false && (
+                <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-start gap-2">
+                  <Alert3D className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    ដើម្បីបើក Upload វីដេអូ/រូបភាព/សំឡេងផ្ទាល់ទៅ Cloudinary សូមបន្ថែម{' '}
+                    <code className="font-mono font-semibold">CLOUDINARY_CLOUD_NAME</code>,{' '}
+                    <code className="font-mono font-semibold">CLOUDINARY_API_KEY</code> និង{' '}
+                    <code className="font-mono font-semibold">CLOUDINARY_API_SECRET</code> ក្នុង Settings &gt; Secrets (និង Vercel Environment Variables)។
+                  </span>
+                </div>
+              )}
+
               {/* Metadata: Title + Page + Category + Icon */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1162,7 +1289,15 @@ export function ChatBotsView({
                                 <span>រូបភាព (ផ្ញើក្នុង Messenger Chat)</span>
                               </span>
                               <label className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg">
-                                <span>{isProcessingThis ? 'កំពុងបង្រួម...' : 'Upload រូបភាព'}</span>
+                                <span>
+                                  {isProcessingThis
+                                    ? cloudinaryReady
+                                      ? `កំពុង Upload... ${uploadProgress}%`
+                                      : 'កំពុងបង្រួម...'
+                                    : cloudinaryReady
+                                      ? 'Upload រូបភាព (Cloudinary)'
+                                      : 'Upload រូបភាព'}
+                                </span>
                                 <input
                                   type="file"
                                   accept="image/jpeg,image/png,image/webp,image/gif"
@@ -1173,30 +1308,57 @@ export function ChatBotsView({
                               </label>
                             </div>
 
-                            {step.dataUrl ? (
-                              <div className="flex items-start gap-3 bg-white border border-slate-200 rounded-xl p-2.5">
-                                <img
-                                  src={step.dataUrl}
-                                  alt={step.name || 'Preview'}
-                                  className="w-20 h-20 object-cover rounded-lg border border-slate-200"
+                            {isProcessingThis && cloudinaryReady && (
+                              <div className="h-1.5 w-full rounded-full bg-sky-100 overflow-hidden">
+                                <div
+                                  className="h-full bg-sky-600 transition-all duration-150"
+                                  style={{ width: `${uploadProgress}%` }}
                                 />
-                                <div className="space-y-1 text-xs text-slate-600 min-w-0">
-                                  <div className="truncate font-medium">{step.name || 'រូបភាព'}</div>
-                                  <div>ទំហំ: {formatBytesKb(step.dataUrl.length)}</div>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateStep(step.id, (s) => ({
-                                        ...s,
-                                        dataUrl: '',
-                                        name: '',
-                                      }))
-                                    }
-                                    className="px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
-                                  >
-                                    ដករូបភាពចេញ
-                                  </button>
+                              </div>
+                            )}
+
+                            {step.dataUrl || step.url ? (
+                              <div className="space-y-2">
+                                <div className="flex items-start gap-3 bg-white border border-slate-200 rounded-xl p-2.5">
+                                  <img
+                                    src={step.dataUrl || step.url}
+                                    alt={step.name || 'Preview'}
+                                    className="w-20 h-20 object-cover rounded-lg border border-slate-200 bg-slate-100"
+                                  />
+                                  <div className="space-y-1 text-xs text-slate-600 min-w-0 flex-1">
+                                    <div className="truncate font-medium">{step.name || 'រូបភាព'}</div>
+                                    <div>
+                                      {step.dataUrl
+                                        ? `ទំហំ: ${formatBytesKb(step.dataUrl.length)}`
+                                        : 'រក្សាទុកលើ Cloud / HTTPS'}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateStep(step.id, (s) => ({
+                                          ...s,
+                                          dataUrl: '',
+                                          url: '',
+                                          name: '',
+                                        }))
+                                      }
+                                      className="px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
+                                    >
+                                      ដករូបភាពចេញ
+                                    </button>
+                                  </div>
                                 </div>
+                                {!step.dataUrl && (
+                                  <input
+                                    type="url"
+                                    value={step.url}
+                                    onChange={(e) =>
+                                      updateStep(step.id, (s) => ({ ...s, url: e.target.value }))
+                                    }
+                                    placeholder="Link រូបភាព https://..."
+                                    className="w-full px-3 py-1.5 text-[11px] bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                                  />
+                                )}
                               </div>
                             ) : (
                               <input
@@ -1240,7 +1402,15 @@ export function ChatBotsView({
                                 )}
 
                                 <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg">
-                                  <span>{isProcessingThis ? 'កំពុងអាន...' : 'Upload សំឡេង'}</span>
+                                  <span>
+                                    {isProcessingThis
+                                      ? cloudinaryReady
+                                        ? `Upload... ${uploadProgress}%`
+                                        : 'កំពុងអាន...'
+                                      : cloudinaryReady
+                                        ? 'Upload សំឡេង (Cloudinary)'
+                                        : 'Upload សំឡេង'}
+                                  </span>
                                   <input
                                     type="file"
                                     accept="audio/*"
@@ -1252,12 +1422,24 @@ export function ChatBotsView({
                               </div>
                             </div>
 
-                            {step.dataUrl ? (
+                            {isProcessingThis && cloudinaryReady && (
+                              <div className="h-1.5 w-full rounded-full bg-rose-100 overflow-hidden">
+                                <div
+                                  className="h-full bg-rose-600 transition-all duration-150"
+                                  style={{ width: `${uploadProgress}%` }}
+                                />
+                              </div>
+                            )}
+
+                            {step.dataUrl || step.url ? (
                               <div className="space-y-2 bg-white border border-slate-200 rounded-xl p-2.5">
-                                <audio controls src={step.dataUrl} className="w-full h-9" />
+                                <audio controls src={step.dataUrl || step.url} className="w-full h-9" />
                                 <div className="flex items-center justify-between text-xs text-slate-600 gap-2">
                                   <span className="truncate">
-                                    {step.name || 'Voice'} · {formatBytesKb(step.dataUrl.length)}
+                                    {step.name || 'Voice'} ·{' '}
+                                    {step.dataUrl
+                                      ? formatBytesKb(step.dataUrl.length)
+                                      : 'រក្សាទុកលើ Cloud / HTTPS'}
                                   </span>
                                   <button
                                     type="button"
@@ -1265,6 +1447,7 @@ export function ChatBotsView({
                                       updateStep(step.id, (s) => ({
                                         ...s,
                                         dataUrl: '',
+                                        url: '',
                                         name: '',
                                       }))
                                     }
@@ -1290,10 +1473,83 @@ export function ChatBotsView({
 
                         {step.type === 'video' && (
                           <div className="space-y-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-800">
-                              <Video3D className="w-4 h-4" />
-                              <span>វីដេអូ (Link HTTPS ផ្ទាល់ — ផ្ញើក្នុង Messenger Chat)</span>
-                            </span>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-800">
+                                <Video3D className="w-4 h-4" />
+                                <span>វីដេអូ (ផ្ញើជាវីដេអូពិតក្នុង Messenger Chat)</span>
+                              </span>
+
+                              <label
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors ${
+                                  cloudinaryReady
+                                    ? 'cursor-pointer text-white bg-indigo-600 hover:bg-indigo-700 border-indigo-600'
+                                    : 'cursor-not-allowed text-slate-400 bg-slate-100 border-slate-200'
+                                }`}
+                                title={
+                                  cloudinaryReady
+                                    ? 'Upload វីដេអូផ្ទាល់ទៅ Cloudinary (≤ 25 MB)'
+                                    : 'សូមកំណត់ Cloudinary API Keys ក្នុង Secrets / Vercel ជាមុនសិន'
+                                }
+                              >
+                                <span>
+                                  {isProcessingThis
+                                    ? `កំពុង Upload... ${uploadProgress}%`
+                                    : 'Upload វីដេអូ (Cloudinary)'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="video/mp4,video/webm,video/quicktime"
+                                  className="sr-only"
+                                  disabled={isProcessingThis || !cloudinaryReady}
+                                  onChange={(e) => void handleVideoFile(step.id, e)}
+                                />
+                              </label>
+                            </div>
+
+                            {isProcessingThis && (
+                              <div className="space-y-1">
+                                <div className="h-1.5 w-full rounded-full bg-indigo-100 overflow-hidden">
+                                  <div
+                                    className="h-full bg-indigo-600 transition-all duration-150"
+                                    style={{ width: `${uploadProgress}%` }}
+                                  />
+                                </div>
+                                <div className="text-[11px] text-indigo-700 font-medium">
+                                  កំពុង Upload វីដេអូទៅ Cloudinary... {uploadProgress}%
+                                </div>
+                              </div>
+                            )}
+
+                            {step.url && isValidHttpsUrl(step.url) && (
+                              <div className="rounded-xl border border-indigo-200 bg-white p-2 space-y-2">
+                                <video
+                                  controls
+                                  playsInline
+                                  preload="metadata"
+                                  src={step.url}
+                                  className="w-full max-h-52 rounded-lg bg-slate-950"
+                                />
+                                <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                                  <span className="truncate font-medium">
+                                    {step.name || 'វីដេអូ'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateStep(step.id, (s) => ({
+                                        ...s,
+                                        url: '',
+                                        name: '',
+                                      }))
+                                    }
+                                    className="px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg shrink-0"
+                                  >
+                                    ដកវីដេអូចេញ
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <input
                                 type="url"
@@ -1301,7 +1557,7 @@ export function ChatBotsView({
                                 onChange={(e) =>
                                   updateStep(step.id, (s) => ({ ...s, url: e.target.value }))
                                 }
-                                placeholder="https://example.com/video.mp4"
+                                placeholder="ឬដាក់ Link https://... (.mp4)"
                                 className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
                               />
                               <input
@@ -1316,7 +1572,9 @@ export function ChatBotsView({
                               />
                             </div>
                             <p className="text-[11px] text-slate-500">
-                              គួរប្រើ Link `.mp4` ផ្ទាល់ (CDN/Storage — អតិបរមា 25 MB តាម Meta) ដើម្បីផ្ញើបានលឿន។
+                              {cloudinaryReady
+                                ? 'ចុច Upload វីដេអូ MP4/MOV/WebM (≤ 25 MB) ឬដាក់ Link HTTPS ផ្ទាល់ — នឹងបង្ហាញជាវីដេអូ Play ផ្ទាល់ក្នុង Messenger។'
+                                : 'គួរប្រើ Link `.mp4` ផ្ទាល់ (CDN/Cloudinary — អតិបរមា 25 MB តាម Meta) ដើម្បីផ្ញើជាវីដេអូពិតទៅភ្ញៀវ។'}
                             </p>
                           </div>
                         )}
