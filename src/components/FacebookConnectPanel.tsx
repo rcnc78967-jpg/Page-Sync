@@ -68,8 +68,6 @@ export function FacebookConnectPanel({
   const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
-  const [copiedVerifyToken, setCopiedVerifyToken] = useState(false);
   const [subscribingWebhooks, setSubscribingWebhooks] = useState(false);
   const [webhookMessage, setWebhookMessage] = useState<{
     kind: 'success' | 'error';
@@ -187,39 +185,12 @@ export function FacebookConnectPanel({
       ? `${window.location.origin}/auth/callback`
       : status?.callbackUrl || '';
 
-  const webhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/facebook/webhook`
-      : status?.webhookUrl || '';
-
   const handleCopyCallback = async () => {
     if (!callbackUrl) return;
     try {
       await navigator.clipboard.writeText(callbackUrl);
       setCopiedUrl(true);
       window.setTimeout(() => setCopiedUrl(false), 2000);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  };
-
-  const handleCopyWebhookUrl = async () => {
-    if (!webhookUrl) return;
-    try {
-      await navigator.clipboard.writeText(webhookUrl);
-      setCopiedWebhookUrl(true);
-      window.setTimeout(() => setCopiedWebhookUrl(false), 2000);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  };
-
-  const handleCopyVerifyToken = async () => {
-    if (!status?.webhookVerifyToken) return;
-    try {
-      await navigator.clipboard.writeText(status.webhookVerifyToken);
-      setCopiedVerifyToken(true);
-      window.setTimeout(() => setCopiedVerifyToken(false), 2000);
     } catch {
       // Clipboard fallback ignored
     }
@@ -599,17 +570,6 @@ export function FacebookConnectPanel({
               <span>Your account ប៉ុណ្ណោះ</span>
             </button>
           </div>
-          <p className="text-[11px] text-slate-500">
-            ជម្រើស «ទាំង Business portfolio &amp; Your account» នឹងស្នើសុំសិទ្ធិ{' '}
-            <code className="font-mono bg-white px-1 py-0.5 border border-slate-200 rounded">
-              business_management
-            </code>{' '}
-            និង{' '}
-            <code className="font-mono bg-white px-1 py-0.5 border border-slate-200 rounded">
-              pages_show_list
-            </code>{' '}
-            ដើម្បីឱ្យអ្នកអាចធីកជ្រើសរើស Page ពីទាំង Business portfolio និង Your account នៅលើផ្ទាំង Facebook។
-          </p>
         </div>
       )}
 
@@ -674,178 +634,47 @@ export function FacebookConnectPanel({
         </div>
       )}
 
-      {status?.configured && !status.connected && (
-        <details className="text-xs text-slate-600 border-t border-slate-100 pt-3">
-          <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900 select-none">
-            ជួបបញ្ហាពេលភ្ជាប់ Facebook (Domain 1349048 ឬ Invalid Scopes)? មើលវិធីកំណត់នៅ Meta
-          </summary>
-          <div className="mt-2.5 p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5 text-slate-700 leading-relaxed">
-            <p className="font-medium text-slate-900">
-              ១. កំណត់ Domain និង Redirect URI (កែបញ្ហា error_code=1349048)៖
-            </p>
-            <ol className="list-decimal list-inside space-y-1">
-              <li>
-                ចូលទៅ <strong>Meta for Developers &rarr; App Settings &rarr; Basic &rarr; App Domains</strong> រួចបន្ថែម Domain បច្ចុប្បន្ន៖{' '}
-                <code className="font-mono text-[11px] bg-white px-1.5 py-0.5 border border-slate-200 rounded">
-                  {typeof window !== 'undefined' ? window.location.hostname : ''}
-                </code>
-              </li>
-              <li>
-                ចូលទៅ <strong>Facebook Login &rarr; Settings &rarr; Valid OAuth Redirect URIs</strong> រួចបន្ថែម Link ខាងក្រោម ហើយចុច <strong>Save Changes</strong>៖
-              </li>
-            </ol>
-            <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-md px-3 py-2">
-              <code className="font-mono text-[11px] text-slate-800 truncate flex-1">
-                {callbackUrl}
-              </code>
-              <button
-                type="button"
-                onClick={() => void handleCopyCallback()}
-                className="btn-animated inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap shrink-0"
-              >
-                {copiedUrl ? <Check3D className="w-4 h-4" /> : <Copy3D className="w-4 h-4" />}
-                <span>{copiedUrl ? 'បានចម្លង' : 'ចម្លង'}</span>
-              </button>
-            </div>
-
-            <p className="font-medium text-slate-900 pt-1">
-              ២. បើកសិទ្ធិ Page &amp; Business Permissions (កែបញ្ហា Invalid Scopes)៖
-            </p>
-            <ol className="list-decimal list-inside space-y-1">
-              <li>
-                ចូលទៅ <strong>Use cases</strong> រួចជ្រើសរើស Business / Manage everything on your Page (ឬ <strong>Facebook Login for Business</strong>)។
-              </li>
-              <li>
-                ចុច <strong>Customize / Permissions</strong> រួចបន្ថែមសិទ្ធិទាំង ៥ នេះ៖{' '}
-                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_show_list</code>,{' '}
-                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_read_engagement</code>,{' '}
-                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_messaging</code>,{' '}
-                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">pages_read_user_content</code>,{' '}
-                <code className="font-mono text-[11px] bg-white px-1 py-0.5 border border-slate-200 rounded">business_management</code>។
-              </li>
-              <li>
-                ប្រសិនបើប្រើ Configuration ID សូមដាក់លេខសម្គាល់ទៅក្នុង Secret ឈ្មោះ{' '}
-                <code className="font-mono font-semibold">FACEBOOK_LOGIN_CONFIG_ID</code>។
-              </li>
-            </ol>
-          </div>
-        </details>
-      )}
 
       {status?.connected && (
         <div className="border-t border-slate-100 pt-4 space-y-3">
-          <details
-            open={!status.webhookActive}
-            className="border border-slate-200 rounded-lg bg-slate-50/80 p-3.5 text-xs text-slate-700"
-          >
-            <summary className="cursor-pointer flex flex-wrap items-center justify-between gap-2 select-none">
-              <div className="flex items-center gap-2 font-semibold text-slate-900">
+          <div className="border border-slate-200 rounded-lg bg-slate-50/80 p-3.5 text-xs text-slate-700 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Zap3D className="w-4 h-4 shrink-0" />
-                <span>Real-time Meta Webhook (ភ្ជាប់ភ្លាមៗ គ្មាន Rate Limit)</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {status.webhookActive ? (
+                <span className="font-semibold text-slate-900">Real-time Meta Webhook</span>
+                {status.webhookActive && (
                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                     កំពុងទទួលទិន្នន័យ Real-time ({status.webhookActivePages ?? 1} Page)
                   </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
-                    សូមភ្ជាប់ Webhook ដើម្បីទទួលភ្លាមៗ &lt;១ វិនាទី
-                  </span>
-                )}
-              </div>
-            </summary>
-
-            <div className="mt-3 pt-3 border-t border-slate-200/80 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-slate-600 leading-relaxed">
-                  ប្រព័ន្ធប្រើ Meta Webhook + SSE Push ដើម្បីរុញ Comment និង Chat ចូលភ្លាមៗដោយមិនបាច់ទាញ Graph API ញឹកញាប់ដែលនាំឱ្យជាប់ Rate Limit ពី Meta ឬ Business portfolio ទេ។
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void handleSubscribeWebhooks()}
-                  disabled={subscribingWebhooks || managedPages.length === 0}
-                  className="btn-animated inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 shadow-xs"
-                >
-                  <Zap3D className="w-3.5 h-3.5" />
-                  <span>
-                    {subscribingWebhooks ? 'កំពុងភ្ជាប់ Webhook...' : 'ភ្ជាប់ Webhook ទៅ Page'}
-                  </span>
-                </button>
-              </div>
-
-              {webhookMessage && (
-                <div
-                  className={`p-2.5 rounded-md border text-xs ${
-                    webhookMessage.kind === 'success'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-red-50 border-red-200 text-red-700'
-                  }`}
-                >
-                  {webhookMessage.text}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <div className="text-[11px] font-medium text-slate-600">
-                    1. Webhook Callback URL (ដាក់ក្នុង Meta App &rarr; Webhooks &rarr; Page)
-                  </div>
-                  <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
-                    <code className="font-mono text-[11px] text-slate-800 truncate flex-1">
-                      {webhookUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyWebhookUrl()}
-                      className="btn-animated inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap shrink-0"
-                    >
-                      {copiedWebhookUrl ? (
-                        <Check3D className="w-3.5 h-3.5" />
-                      ) : (
-                        <Copy3D className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedWebhookUrl ? 'បានចម្លង' : 'ចម្លង'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {status.webhookVerifyToken && (
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-medium text-slate-600">
-                      2. Verify Token (ដាក់ក្នុង Meta App &rarr; Webhooks &rarr; Verify Token)
-                    </div>
-                    <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
-                      <code className="font-mono text-[11px] text-slate-800 truncate flex-1">
-                        {status.webhookVerifyToken}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyVerifyToken()}
-                        className="btn-animated inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap shrink-0"
-                      >
-                        {copiedVerifyToken ? (
-                          <Check3D className="w-3.5 h-3.5" />
-                        ) : (
-                          <Copy3D className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedVerifyToken ? 'បានចម្លង' : 'ចម្លង'}</span>
-                      </button>
-                    </div>
-                  </div>
                 )}
               </div>
 
-              <div className="text-[11px] text-slate-500">
-                សិទ្ធិ Webhook Fields ដែលត្រូវ Subscribe នៅលើ Page៖{' '}
-                <code className="font-mono bg-white px-1 py-0.5 border border-slate-200 rounded">feed</code>,{' '}
-                <code className="font-mono bg-white px-1 py-0.5 border border-slate-200 rounded">messages</code>,{' '}
-                <code className="font-mono bg-white px-1 py-0.5 border border-slate-200 rounded">messaging_postbacks</code>,{' '}
-                <code className="font-mono bg-white px-1 py-0.5 border border-slate-200 rounded">message_echoes</code>។
-              </div>
+              <button
+                type="button"
+                onClick={() => void handleSubscribeWebhooks()}
+                disabled={subscribingWebhooks || managedPages.length === 0}
+                className="btn-animated inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 shadow-xs"
+              >
+                <Zap3D className="w-3.5 h-3.5" />
+                <span>
+                  {subscribingWebhooks ? 'កំពុងភ្ជាប់ Webhook...' : 'ភ្ជាប់ Webhook ទៅ Page'}
+                </span>
+              </button>
             </div>
-          </details>
+
+            {webhookMessage && (
+              <div
+                className={`p-2.5 rounded-md border text-xs ${
+                  webhookMessage.kind === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
+                {webhookMessage.text}
+              </div>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <div className="flex items-center gap-2 text-emerald-700 font-medium">
