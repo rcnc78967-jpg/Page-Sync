@@ -1,0 +1,1184 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import express, { type Request } from 'express';
+import cookieParser from 'cookie-parser';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createEncryptedSession,
+  createOAuthState,
+  deleteSession,
+  getRedirectUri,
+  getRequestAppUrl,
+  getSession,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+} from './oauthHelpers.ts';
+import {
+  exchangeForLongLivedToken,
+  fetchDailyPageMetrics,
+  fetchInteractionThread,
+  fetchManagedAssets,
+  fetchManagedPages,
+  isMetaRateLimitErrorMessage,
+  sendInteractionReply,
+  subscribePageToAppWebhook,
+  type DailyPageMetricResult,
+  type ManagedFacebookAssetsResult,
+  type SyncedInteractionItem,
+  type ThreadDetailResult,
+} from './facebookGraph.ts';
+import {
+  broadcastPageUpdateToSse,
+  getRecentWebhookInteractions,
+  getWebhookSummaryForPages,
+  getWebhookVerifyToken,
+  isWebhookActiveForPage,
+  processMetaWebhookPayload,
+  registerSseClient,
+  sendSseEvent,
+  unregisterSseClient,
+  verifyMetaWebhookSignature,
+} from './realtimeHub.ts';
+
+const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
+const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token';
+const DEFAULT_FACEBOOK_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'pages_messaging',
+  'pages_read_user_content',
+].join(',');
+
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const NUMERIC_ID_REGEX = /^[0-9]+$/;
+
+function getCookieOptions(req: Request, path = '/') {
+  const isHttps = getRequestAppUrl(req).startsWith('https://');
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? ('none' as const) : ('lax' as const),
+    path,
+  };
+}
+
+function getFacebookCredentials(): {
+  appId: string;
+  appSecret: string;
+  configId: string;
+  scopes: string;
+} {
+  return {
+    appId: (process.env['FACEBOOK_APP_ID'] || '').trim(),
+    appSecret: (process.env['FACEBOOK_APP_SECRET'] || '').trim(),
+    configId: (process.env['FACEBOOK_LOGIN_CONFIG_ID'] || '').trim(),
+    scopes: (process.env['FACEBOOK_SCOPES'] || '').trim() || DEFAULT_FACEBOOK_SCOPES,
+  };
+}
+
+interface LivePageCacheEntry {
+  fetchedAtMs: number;
+  minIntervalMs: number;
+  backoffUntilMs: number;
+  usagePct: number;
+  metrics: DailyPageMetricResult[];
+  interactions: SyncedInteractionItem[];
+  syncedAt: string;
+}
+
+interface PageSyncOutput {
+  metrics: DailyPageMetricResult[];
+  interactions: SyncedInteractionItem[];
+  usagePct: number;
+  rateLimited: boolean;
+  retryAfterMs: number;
+  syncedAt: string;
+}
+
+const livePageSyncCache = new Map<string, LivePageCacheEntry>();
+const pageBackoffUntilMap = new Map<string, { untilMs: number; usagePct: number }>();
+const inFlightPageSyncs = new Map<string, Promise<PageSyncOutput>>();
+const managedAssetsCache = new Map<
+  string,
+  { fetchedAtMs: number; assets: ManagedFacebookAssetsResult }
+>();
+const threadCache = new Map<
+  string,
+  { fetchedAtMs: number; backoffUntilMs: number; detail: ThreadDetailResult }
+>();
+
+function computeAdaptiveLiveIntervalMs(
+  usagePct: number,
+  activePageCount: number,
+  webhookActive: boolean,
+): number {
+  if (webhookActive) {
+    // Webhooks push events in <1s; Graph fallback reconciliation stays light at 60s
+    return 60_000;
+  }
+  if (usagePct >= 80) return 90_000;
+  if (usagePct >= 60) return 60_000;
+  if (usagePct >= 40) return 45_000;
+  if (usagePct >= 20) return 30_000;
+  const pageScaled = Math.max(20_000, Math.min(45_000, Math.max(1, activePageCount) * 10_000));
+  return pageScaled;
+}
+
+function invalidateLiveCacheForPage(fbPageId: string): void {
+  const prefix = `${fbPageId}:`;
+  for (const key of livePageSyncCache.keys()) {
+    if (key.startsWith(prefix)) {
+      livePageSyncCache.delete(key);
+    }
+  }
+  for (const key of threadCache.keys()) {
+    if (key.startsWith(prefix)) {
+      threadCache.delete(key);
+    }
+  }
+}
+
+function mergeWebhookInteractions(
+  fbPageId: string,
+  baseInteractions: SyncedInteractionItem[],
+  requestedDates: string[],
+  tzOffsetMinutes: number,
+): SyncedInteractionItem[] {
+  const webhookItems = getRecentWebhookInteractions(
+    fbPageId,
+    tzOffsetMinutes,
+    new Set(requestedDates),
+  );
+  if (webhookItems.length === 0) return baseInteractions;
+
+  const byExternalId = new Map<string, SyncedInteractionItem>();
+  for (const item of baseInteractions) {
+    byExternalId.set(item.externalId, item);
+  }
+  for (const wh of webhookItems) {
+    const existing = byExternalId.get(wh.externalId);
+    if (!existing) {
+      byExternalId.set(wh.externalId, wh);
+      continue;
+    }
+    const whTime = wh.repliedAt || wh.occurredAt;
+    const exTime = existing.repliedAt || existing.occurredAt;
+    if (whTime > exTime) {
+      byExternalId.set(wh.externalId, {
+        ...existing,
+        message: wh.message || existing.message,
+        responderId: wh.responderId || existing.responderId,
+        responderName: wh.responderName || existing.responderName,
+        replyMessage: wh.replyMessage || existing.replyMessage,
+        repliedAt: wh.repliedAt || existing.repliedAt,
+        latestSenderRole: wh.latestSenderRole || existing.latestSenderRole,
+        latestSenderName:
+          wh.latestSenderRole === 'customer'
+            ? existing.actorName || wh.latestSenderName
+            : wh.latestSenderName || existing.latestSenderName,
+      });
+    }
+  }
+  return Array.from(byExternalId.values()).sort((a, b) =>
+    b.occurredAt.localeCompare(a.occurredAt),
+  );
+}
+
+export function createApiApp() {
+  const app = express();
+  // Nginx / Vercel terminates TLS upstream and forwards X-Forwarded-Proto: https.
+  app.set('trust proxy', 1);
+  app.use(
+    express.json({
+      limit: '256kb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
+  app.use(cookieParser());
+
+  // 1. OAuth configuration, webhook readiness & connection status
+  app.get('/api/auth/status', (req, res) => {
+    const { appId, appSecret } = getFacebookCredentials();
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    const webhookSummary = session
+      ? getWebhookSummaryForPages(session.pages.keys())
+      : { activePages: 0, lastEventAt: null };
+    res.json({
+      configured: Boolean(appId && appSecret),
+      connected: Boolean(session),
+      callbackUrl: getRedirectUri('/auth/callback', req),
+      webhookUrl: getRedirectUri('/api/facebook/webhook', req),
+      webhookVerifyToken: session ? getWebhookVerifyToken() : '',
+      webhookActive: webhookSummary.activePages > 0,
+      webhookActivePages: webhookSummary.activePages,
+      lastWebhookEventAt: webhookSummary.lastEventAt,
+      autoSyncCount: session ? session.autoSyncPageIds.size : 0,
+    });
+  });
+
+  // 2. Mint Facebook authorization URL with CSRF state bound to browser cookie
+  app.get('/api/auth/url', (req, res) => {
+    const { appId, appSecret, configId, scopes } = getFacebookCredentials();
+    if (!appId || !appSecret) {
+      res.status(500).json({
+        error:
+          'FACEBOOK_APP_ID និង FACEBOOK_APP_SECRET មិនទាន់ត្រូវបានកំណត់នៅក្នុង Settings > Secrets នៅឡើយទេ។',
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...getCookieOptions(req, '/auth/callback'),
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const rawAssetScope =
+      typeof req.query['assetScope'] === 'string' ? req.query['assetScope'] : '';
+    const includeBusiness =
+      rawAssetScope === 'account'
+        ? false
+        : rawAssetScope === 'business' ||
+          rawAssetScope === 'both' ||
+          req.query['includeBusiness'] === '1' ||
+          rawAssetScope === '';
+    const scopeList = scopes
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (includeBusiness && !scopeList.includes('business_management')) {
+      scopeList.push('business_management');
+    }
+
+    const params = new URLSearchParams({
+      client_id: appId,
+      redirect_uri: getRedirectUri('/auth/callback', req),
+      response_type: 'code',
+      auth_type: 'rerequest',
+      state,
+    });
+
+    if (configId) {
+      params.set('config_id', configId);
+      params.set('override_default_response_type', 'true');
+    } else {
+      params.set('scope', scopeList.join(','));
+    }
+
+    res.json({ url: `${FACEBOOK_AUTHORIZE_URL}?${params.toString()}` });
+  });
+
+  // 3. OAuth callback handler (register both with and without trailing slash)
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const errorCode =
+      typeof req.query['error_code'] === 'string' ? req.query['error_code'] : undefined;
+    const errorDesc =
+      typeof req.query['error_description'] === 'string'
+        ? req.query['error_description']
+        : typeof req.query['error_message'] === 'string'
+          ? req.query['error_message']
+          : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, getCookieOptions(req, '/auth/callback'));
+
+    if (error || errorCode || !code || !consumeOAuthState(state, stateNonce)) {
+      const currentUrl = getRequestAppUrl(req);
+      const currentHost = new URL(currentUrl).hostname;
+      const friendlyError =
+        errorCode === '1349048'
+          ? `Domain (${currentHost}) ឬ Redirect URI (${currentUrl}/auth/callback) មិនទាន់បានបន្ថែមក្នុង Meta App ទេ។ សូមបន្ថែមក្នុង Meta for Developers → App Settings → Basic → App Domains និង Facebook Login → Settings → Valid OAuth Redirect URIs ហើយចុច Save Changes។`
+          : errorDesc || error || (errorCode ? `Facebook OAuth error (${errorCode})` : 'Invalid OAuth state');
+
+      res.status(400).type('html').send(renderOAuthCallbackHtml(false, friendlyError));
+      return;
+    }
+
+    const { appId, appSecret } = getFacebookCredentials();
+    if (!appId || !appSecret) {
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Facebook App credentials not configured'));
+      return;
+    }
+
+    try {
+      const tokenParams = new URLSearchParams({
+        client_id: appId,
+        client_secret: appSecret,
+        redirect_uri: getRedirectUri('/auth/callback', req),
+        code,
+      });
+      const tokenResp = await fetch(`${FACEBOOK_TOKEN_URL}?${tokenParams.toString()}`);
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        error?: { message?: string };
+      };
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error?.message || 'Facebook token exchange failed');
+      }
+
+      const longLivedToken = await exchangeForLongLivedToken(
+        tokenData.access_token,
+        appId,
+        appSecret,
+      );
+      const managedPages = await fetchManagedPages(longLivedToken);
+      const encryptedSessionCookie = createEncryptedSession(longLivedToken, managedPages);
+
+      res.cookie(SESSION_COOKIE_NAME, encryptedSessionCookie, {
+        ...getCookieOptions(req, '/'),
+        maxAge: 30 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('Facebook OAuth callback error:', err);
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'មិនអាចភ្ជាប់គណនី Facebook បានទេ។'));
+    }
+  });
+
+  // 4. Disconnect Facebook session (Origin CSRF checked)
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteSession(sidCookie);
+    res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions(req, '/'));
+    res.json({ ok: true });
+  });
+
+  // 5. List Facebook Pages managed by the connected Facebook user (short 30s cache avoids Business Portfolio throttling)
+  app.get('/api/facebook/pages', async (req, res) => {
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'មិនទាន់បានភ្ជាប់គណនី Facebook ទេ។' });
+      return;
+    }
+
+    const forceRefresh = req.query['refresh'] === '1';
+    const tokenKey = crypto
+      .createHash('sha256')
+      .update(session.accessToken, 'utf8')
+      .digest('hex')
+      .slice(0, 24);
+    const cachedAssets = managedAssetsCache.get(tokenKey);
+
+    try {
+      const assets =
+        !forceRefresh && cachedAssets && Date.now() - cachedAssets.fetchedAtMs < 30_000
+          ? cachedAssets.assets
+          : await fetchManagedAssets(session.accessToken);
+
+      if (forceRefresh || !cachedAssets || Date.now() - cachedAssets.fetchedAtMs >= 30_000) {
+        if (managedAssetsCache.size > 200) {
+          const firstKey = managedAssetsCache.keys().next().value;
+          if (firstKey) managedAssetsCache.delete(firstKey);
+        }
+        managedAssetsCache.set(tokenKey, { fetchedAtMs: Date.now(), assets });
+      }
+
+      session.pages.clear();
+      for (const p of assets.pages) {
+        session.pages.set(p.id, p);
+      }
+      res.json({
+        account: assets.account,
+        businesses: assets.businesses,
+        pages: assets.pages.map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          link: p.link,
+          assetSource: p.assetSource ?? 'account',
+          businessId: p.businessId ?? '',
+          businessName: p.businessName ?? '',
+          inAccount: Boolean(p.inAccount),
+        })),
+      });
+    } catch (err) {
+      console.error('Failed to refresh managed Facebook pages:', err);
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'មិនអាចទាញបញ្ជី Page Facebook បានទេ។',
+      });
+    }
+  });
+
+  // 5b. Meta Webhook Verification (GET) & Real-Time Event Receiver (POST)
+  app.get('/api/facebook/webhook', (req, res) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+
+    if (mode === 'subscribe' && token === getWebhookVerifyToken() && typeof challenge === 'string') {
+      res.status(200).type('text/plain').send(challenge);
+      return;
+    }
+    res.sendStatus(403);
+  });
+
+  app.post('/api/facebook/webhook', (req, res) => {
+    const { appSecret } = getFacebookCredentials();
+    if (appSecret) {
+      const signature = req.headers['x-hub-signature-256'];
+      const sigStr = Array.isArray(signature) ? signature[0] : signature;
+      const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+      if (!verifyMetaWebhookSignature(rawBody, sigStr, appSecret)) {
+        res.sendStatus(403);
+        return;
+      }
+    }
+
+    try {
+      processMetaWebhookPayload(req.body, (fbPageId) => {
+        invalidateLiveCacheForPage(fbPageId);
+      });
+    } catch (err) {
+      console.error('Webhook processing error:', err);
+    }
+
+    res.status(200).send('EVENT_RECEIVED');
+  });
+
+  // 5c. Subscribe authorized Pages to Meta App Webhooks
+  app.post('/api/facebook/webhook/subscribe', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    if (session.pages.size === 0) {
+      try {
+        const freshPages = await fetchManagedPages(session.accessToken);
+        for (const p of freshPages) {
+          session.pages.set(p.id, p);
+        }
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'មិនអាចផ្ទៀងផ្ទាត់សិទ្ធិ Page Facebook បានទេ។',
+        });
+        return;
+      }
+    }
+
+    const body = (req.body || {}) as { fbPageIds?: unknown };
+    const requestedIds = Array.isArray(body.fbPageIds)
+      ? body.fbPageIds.filter((id): id is string => typeof id === 'string' && NUMERIC_ID_REGEX.test(id))
+      : Array.from(session.pages.keys());
+
+    let subscribedCount = 0;
+    const errors: Array<{ fbPageId: string; message: string }> = [];
+
+    for (const fbPageId of requestedIds.slice(0, 50)) {
+      const pageSecret = session.pages.get(fbPageId);
+      if (!pageSecret) continue;
+      const result = await subscribePageToAppWebhook(fbPageId, pageSecret.pageAccessToken);
+      if (result.ok) {
+        subscribedCount += 1;
+      } else {
+        errors.push({
+          fbPageId,
+          message: result.error || 'មិនអាចភ្ជាប់ Webhook ទៅ Page បានទេ។',
+        });
+      }
+    }
+
+    res.json({
+      subscribedCount,
+      failedCount: errors.length,
+      errors,
+    });
+  });
+
+  // 5d. Real-Time Server-Sent Events (SSE) stream for instant browser updates
+  app.get('/api/facebook/stream', async (req, res) => {
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    if (session.pages.size === 0) {
+      try {
+        const freshPages = await fetchManagedPages(session.accessToken);
+        for (const p of freshPages) {
+          session.pages.set(p.id, p);
+        }
+      } catch {
+        // Continue stream registration even if page cache warm-up fails
+      }
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const clientId = registerSseClient(res, () => new Set(session.pages.keys()));
+    sendSseEvent(res, 'connected', {
+      connectedAt: new Date().toISOString(),
+      pageCount: session.pages.size,
+      webhookSummary: getWebhookSummaryForPages(session.pages.keys()),
+    });
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(': keepalive\n\n');
+      }
+    }, 20_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unregisterSseClient(clientId);
+    });
+  });
+
+  // 6. Sync daily Chat & Comment metrics for authorized Facebook Pages
+  app.post('/api/facebook/sync', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    const body = req.body as {
+      fbPageIds?: unknown;
+      dates?: unknown;
+      tzOffsetMinutes?: unknown;
+      registerAutoSync?: unknown;
+      liveMode?: unknown;
+    };
+
+    if (!Array.isArray(body.fbPageIds) || !Array.isArray(body.dates)) {
+      res.status(400).json({ error: 'ទម្រង់ទិន្នន័យស្នើសុំមិនត្រឹមត្រូវ។' });
+      return;
+    }
+
+    const liveMode = body.liveMode === true;
+    const rawTz = typeof body.tzOffsetMinutes === 'number' ? body.tzOffsetMinutes : -420;
+    const tzOffsetMinutes = Math.max(-840, Math.min(840, Math.round(rawTz)));
+    session.tzOffsetMinutes = tzOffsetMinutes;
+
+    const requestedPageIds = body.fbPageIds
+      .filter((id): id is string => typeof id === 'string' && NUMERIC_ID_REGEX.test(id))
+      .slice(0, 50);
+
+    const requestedDates = body.dates
+      .filter((d): d is string => typeof d === 'string' && DATE_REGEX.test(d))
+      .slice(0, 31);
+
+    if (requestedPageIds.length === 0 || requestedDates.length === 0) {
+      res.status(400).json({ error: 'សូមជ្រើសរើស Page និងកាលបរិច្ឆេទត្រឹមត្រូវ។' });
+      return;
+    }
+
+    // Populate managed pages on stateless/cold-start invocations
+    if (session.pages.size === 0) {
+      try {
+        const freshPages = await fetchManagedPages(session.accessToken);
+        for (const p of freshPages) {
+          session.pages.set(p.id, p);
+        }
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'មិនអាចផ្ទៀងផ្ទាត់សិទ្ធិ Page Facebook បានទេ។',
+        });
+        return;
+      }
+    }
+
+    if (body.registerAutoSync === true) {
+      session.autoSyncPageIds.clear();
+      for (const id of requestedPageIds) {
+        if (session.pages.has(id)) {
+          session.autoSyncPageIds.add(id);
+        }
+      }
+    }
+
+    const results: DailyPageMetricResult[] = [];
+    const interactions: SyncedInteractionItem[] = [];
+    const errors: Array<{ fbPageId: string; message: string }> = [];
+    const syncedAt = new Date().toISOString();
+    const sortedDatesKey = [...requestedDates].sort().join(',');
+    let anyRateLimited = false;
+    let allCached = liveMode;
+    let maxUsagePct = 0;
+    let maxRetryAfterMs = 0;
+    let anyWebhookActive = false;
+
+    if (livePageSyncCache.size > 500) {
+      const oldestKey = livePageSyncCache.keys().next().value;
+      if (oldestKey) livePageSyncCache.delete(oldestKey);
+    }
+
+    const CONCURRENCY = 3;
+    for (let i = 0; i < requestedPageIds.length; i += CONCURRENCY) {
+      const batchIds = requestedPageIds.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batchIds.map(async (fbPageId) => {
+          const pageSecret = session.pages.get(fbPageId);
+          if (!pageSecret) {
+            errors.push({
+              fbPageId,
+              message: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
+            });
+            return;
+          }
+
+          if (isWebhookActiveForPage(fbPageId)) {
+            anyWebhookActive = true;
+          }
+
+          const cacheKey = `${fbPageId}:${tzOffsetMinutes}:${sortedDatesKey}`;
+          const cached = livePageSyncCache.get(cacheKey);
+          const pageBackoff = pageBackoffUntilMap.get(fbPageId);
+          const nowMs = Date.now();
+
+          if (pageBackoff) {
+            maxUsagePct = Math.max(maxUsagePct, pageBackoff.usagePct);
+          }
+
+          // Circuit breaker: respect Meta Business Portfolio / Page cooldown window
+          const activeBackoffUntil = Math.max(
+            cached?.backoffUntilMs ?? 0,
+            pageBackoff?.untilMs ?? 0,
+          );
+          if (nowMs < activeBackoffUntil) {
+            anyRateLimited = true;
+            maxRetryAfterMs = Math.max(maxRetryAfterMs, activeBackoffUntil - nowMs);
+            if (cached) {
+              for (const m of cached.metrics) results.push(m);
+              for (const item of mergeWebhookInteractions(
+                fbPageId,
+                cached.interactions,
+                requestedDates,
+                tzOffsetMinutes,
+              )) {
+                interactions.push(item);
+              }
+            } else {
+              for (const item of mergeWebhookInteractions(
+                fbPageId,
+                [],
+                requestedDates,
+                tzOffsetMinutes,
+              )) {
+                interactions.push(item);
+              }
+              if (!liveMode) {
+                errors.push({
+                  fbPageId,
+                  message: `Meta កំពុងកម្រិត Rate Limit បណ្ដោះអាសន្ន — សូមរង់ចាំ ${Math.ceil((activeBackoffUntil - nowMs) / 1000)} វិនាទីទៀត។`,
+                });
+              }
+            }
+            return;
+          }
+
+          if (liveMode && cached) {
+            const effectiveIntervalMs = isWebhookActiveForPage(fbPageId)
+              ? Math.max(cached.minIntervalMs, 60_000)
+              : cached.minIntervalMs;
+            maxUsagePct = Math.max(maxUsagePct, cached.usagePct);
+            if (nowMs - cached.fetchedAtMs < effectiveIntervalMs) {
+              for (const m of cached.metrics) results.push(m);
+              for (const item of mergeWebhookInteractions(
+                fbPageId,
+                cached.interactions,
+                requestedDates,
+                tzOffsetMinutes,
+              )) {
+                interactions.push(item);
+              }
+              return;
+            }
+          }
+
+          allCached = false;
+
+          try {
+            const inFlightKey = `${cacheKey}:${liveMode ? 'live' : 'full'}`;
+            let syncPromise = inFlightPageSyncs.get(inFlightKey);
+            if (!syncPromise) {
+              syncPromise = (async () => {
+                const outcome = await fetchDailyPageMetrics(
+                  fbPageId,
+                  pageSecret.pageAccessToken,
+                  requestedDates,
+                  tzOffsetMinutes,
+                  { liveMode, pageName: pageSecret.name },
+                );
+                return {
+                  ...outcome,
+                  syncedAt: new Date().toISOString(),
+                };
+              })();
+              inFlightPageSyncs.set(inFlightKey, syncPromise);
+              syncPromise.finally(() => {
+                inFlightPageSyncs.delete(inFlightKey);
+              });
+            }
+
+            const {
+              metrics: pageMetrics,
+              interactions: pageInteractions,
+              usagePct,
+              rateLimited: pageRateLimited,
+              retryAfterMs,
+              syncedAt: entrySyncedAt,
+            } = await syncPromise;
+
+            maxUsagePct = Math.max(maxUsagePct, usagePct);
+
+            if (pageRateLimited || retryAfterMs > 0) {
+              anyRateLimited = true;
+              const backoffMs = Math.max(60_000, retryAfterMs);
+              const backoffUntilMs = Date.now() + backoffMs;
+              maxRetryAfterMs = Math.max(maxRetryAfterMs, backoffMs);
+              pageBackoffUntilMap.set(fbPageId, { untilMs: backoffUntilMs, usagePct });
+              livePageSyncCache.set(cacheKey, {
+                fetchedAtMs: Date.now(),
+                minIntervalMs: 45_000,
+                backoffUntilMs,
+                usagePct,
+                metrics: pageMetrics,
+                interactions: pageInteractions,
+                syncedAt: entrySyncedAt,
+              });
+            } else {
+              const minIntervalMs = computeAdaptiveLiveIntervalMs(
+                usagePct,
+                requestedPageIds.length,
+                isWebhookActiveForPage(fbPageId),
+              );
+              pageBackoffUntilMap.delete(fbPageId);
+              livePageSyncCache.set(cacheKey, {
+                fetchedAtMs: Date.now(),
+                minIntervalMs,
+                backoffUntilMs: 0,
+                usagePct,
+                metrics: pageMetrics,
+                interactions: pageInteractions,
+                syncedAt: entrySyncedAt,
+              });
+            }
+
+            for (const m of pageMetrics) {
+              results.push(m);
+              session.cachedMetrics.set(`${fbPageId}_${m.date}`, {
+                ...m,
+                syncedAt: entrySyncedAt,
+              });
+            }
+            for (const item of mergeWebhookInteractions(
+              fbPageId,
+              pageInteractions,
+              requestedDates,
+              tzOffsetMinutes,
+            )) {
+              interactions.push(item);
+            }
+          } catch (err) {
+            const errMsg =
+              err instanceof Error ? err.message : 'បរាជ័យក្នុងការទាញទិន្នន័យពី Facebook';
+            if (isMetaRateLimitErrorMessage(errMsg)) {
+              anyRateLimited = true;
+              const backoffMs = 90_000;
+              const backoffUntilMs = Date.now() + backoffMs;
+              maxUsagePct = Math.max(maxUsagePct, 95);
+              maxRetryAfterMs = Math.max(maxRetryAfterMs, backoffMs);
+              pageBackoffUntilMap.set(fbPageId, { untilMs: backoffUntilMs, usagePct: 95 });
+              livePageSyncCache.set(cacheKey, {
+                fetchedAtMs: cached?.fetchedAtMs ?? Date.now(),
+                minIntervalMs: 45_000,
+                backoffUntilMs,
+                usagePct: 95,
+                metrics: cached?.metrics ?? [],
+                interactions: cached?.interactions ?? [],
+                syncedAt: cached?.syncedAt ?? syncedAt,
+              });
+              if (cached) {
+                for (const m of cached.metrics) results.push(m);
+                for (const item of mergeWebhookInteractions(
+                  fbPageId,
+                  cached.interactions,
+                  requestedDates,
+                  tzOffsetMinutes,
+                )) {
+                  interactions.push(item);
+                }
+                return;
+              }
+            }
+            if (!liveMode || !isMetaRateLimitErrorMessage(errMsg)) {
+              errors.push({
+                fbPageId,
+                message: errMsg,
+              });
+            }
+          }
+        }),
+      );
+    }
+
+    const recommendedIntervalMs = anyRateLimited
+      ? Math.max(30_000, maxRetryAfterMs)
+      : computeAdaptiveLiveIntervalMs(maxUsagePct, requestedPageIds.length, anyWebhookActive);
+
+    res.json({
+      results,
+      interactions,
+      errors,
+      syncedAt,
+      cached: allCached,
+      rateLimited: anyRateLimited,
+      usagePct: maxUsagePct,
+      retryAfterSec: maxRetryAfterMs > 0 ? Math.ceil(maxRetryAfterMs / 1000) : 0,
+      recommendedIntervalMs,
+      webhookActive: anyWebhookActive,
+    });
+  });
+
+  // 7. Fetch full conversation/comment thread including image, video, audio/voice attachments
+  app.get('/api/facebook/thread', async (req, res) => {
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    const fbPageId =
+      typeof req.query['fbPageId'] === 'string' ? req.query['fbPageId'].trim() : '';
+    const interactionType =
+      req.query['interactionType'] === 'chat'
+        ? 'chat'
+        : req.query['interactionType'] === 'comment'
+          ? 'comment'
+          : null;
+    const externalId =
+      typeof req.query['externalId'] === 'string' ? req.query['externalId'].trim() : '';
+    const actorId =
+      typeof req.query['actorId'] === 'string' ? req.query['actorId'].trim() : '';
+
+    if (
+      !NUMERIC_ID_REGEX.test(fbPageId) ||
+      !interactionType ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(externalId)
+    ) {
+      res.status(400).json({ error: 'ទម្រង់ទិន្នន័យស្នើសុំមិនត្រឹមត្រូវ។' });
+      return;
+    }
+
+    if (session.pages.size === 0) {
+      try {
+        const freshPages = await fetchManagedPages(session.accessToken);
+        for (const p of freshPages) {
+          session.pages.set(p.id, p);
+        }
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'មិនអាចផ្ទៀងផ្ទាត់សិទ្ធិ Page Facebook បានទេ។',
+        });
+        return;
+      }
+    }
+
+    const pageSecret = session.pages.get(fbPageId);
+    if (!pageSecret) {
+      res.status(403).json({
+        error: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
+      });
+      return;
+    }
+
+    const threadKey = `${fbPageId}:${interactionType}:${externalId}`;
+    const existingThreadCache = threadCache.get(threadKey);
+    const nowMs = Date.now();
+
+    if (existingThreadCache) {
+      if (nowMs < existingThreadCache.backoffUntilMs || nowMs - existingThreadCache.fetchedAtMs < 3_000) {
+        res.json(existingThreadCache.detail);
+        return;
+      }
+    }
+
+    try {
+      const detail = await fetchInteractionThread({
+        fbPageId,
+        pageName: pageSecret.name,
+        pageAccessToken: pageSecret.pageAccessToken,
+        interactionType,
+        externalId,
+        actorId,
+      });
+      if (threadCache.size > 300) {
+        const firstKey = threadCache.keys().next().value;
+        if (firstKey) threadCache.delete(firstKey);
+      }
+      threadCache.set(threadKey, {
+        fetchedAtMs: Date.now(),
+        backoffUntilMs: 0,
+        detail,
+      });
+      res.json(detail);
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'មិនអាចទាញខ្លឹមសារសន្ទនាលម្អិតពី Facebook បានទេ។';
+      if (isMetaRateLimitErrorMessage(errMsg) && existingThreadCache) {
+        threadCache.set(threadKey, {
+          ...existingThreadCache,
+          backoffUntilMs: Date.now() + 30_000,
+        });
+        res.json(existingThreadCache.detail);
+        return;
+      }
+      res.status(400).json({ error: errMsg });
+    }
+  });
+
+  // 7b. Stream Meta CDN voice/audio media with Content-Length so the client can download 0%-100% before playback
+  app.get('/api/facebook/media-proxy', async (req, res) => {
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    const rawUrl = typeof req.query['url'] === 'string' ? req.query['url'].trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'តំណសំឡេងមិនត្រឹមត្រូវទេ។' });
+      return;
+    }
+
+    const isAllowedMetaHost = (hostname: string) =>
+      /^(?:[a-z0-9-]+\.)*(?:fbcdn\.net|fbsbx\.com|facebook\.com)$/i.test(hostname);
+
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      !isAllowedMetaHost(parsed.hostname)
+    ) {
+      res.status(400).json({ error: 'មិនអនុញ្ញាតឱ្យទាញពីតំណនេះទេ។' });
+      return;
+    }
+
+    const abortController = new AbortController();
+    const timeoutId = setTimeout(() => abortController.abort(), 45000);
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: abortController.signal,
+        redirect: 'follow',
+      });
+
+      if (upstream.url) {
+        try {
+          const finalUrl = new URL(upstream.url);
+          if (finalUrl.protocol !== 'https:' || !isAllowedMetaHost(finalUrl.hostname)) {
+            res.status(403).json({ error: 'តំណបញ្ជូនបន្តមិនត្រូវបានអនុញ្ញាតទេ។' });
+            return;
+          }
+        } catch {
+          res.status(400).json({ error: 'តំណបញ្ជូនបន្តមិនត្រឹមត្រូវទេ។' });
+          return;
+        }
+      }
+
+      if (!upstream.ok || !upstream.body) {
+        res.status(upstream.status || 502).json({
+          error: 'មិនអាចទាញឯកសារសំឡេងពី Facebook បានទេ។',
+        });
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'audio/mp4';
+      const contentLength = upstream.headers.get('content-length');
+      res.setHeader('Content-Type', contentType);
+      if (contentLength) {
+        res.setHeader('Content-Length', contentLength);
+      }
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            res.write(Buffer.from(value));
+          }
+        }
+        res.end();
+      } finally {
+        reader.releaseLock();
+      }
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'មិនអាចទាញឯកសារសំឡេងបានទេ។',
+        });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
+  // 8. Reply directly to a Messenger conversation or Comment from the Web App
+  app.post('/api/facebook/reply', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    const body = req.body as {
+      fbPageId?: unknown;
+      interactionType?: unknown;
+      externalId?: unknown;
+      recipientId?: unknown;
+      message?: unknown;
+    };
+
+    const fbPageId = typeof body.fbPageId === 'string' ? body.fbPageId.trim() : '';
+    const interactionType =
+      body.interactionType === 'chat'
+        ? 'chat'
+        : body.interactionType === 'comment'
+          ? 'comment'
+          : null;
+    const externalId = typeof body.externalId === 'string' ? body.externalId.trim() : '';
+    const recipientId = typeof body.recipientId === 'string' ? body.recipientId.trim() : '';
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+
+    if (
+      !NUMERIC_ID_REGEX.test(fbPageId) ||
+      !interactionType ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(externalId) ||
+      !message ||
+      message.length > 2000
+    ) {
+      res.status(400).json({ error: 'សូមពិនិត្យទិន្នន័យ និងសារឆ្លើយតបម្ដងទៀត។' });
+      return;
+    }
+
+    if (session.pages.size === 0) {
+      try {
+        const freshPages = await fetchManagedPages(session.accessToken);
+        for (const p of freshPages) {
+          session.pages.set(p.id, p);
+        }
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'មិនអាចផ្ទៀងផ្ទាត់សិទ្ធិ Page Facebook បានទេ។',
+        });
+        return;
+      }
+    }
+
+    const pageSecret = session.pages.get(fbPageId);
+    if (!pageSecret) {
+      res.status(403).json({
+        error: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
+      });
+      return;
+    }
+
+    try {
+      const reply = await sendInteractionReply({
+        fbPageId,
+        pageName: pageSecret.name,
+        pageAccessToken: pageSecret.pageAccessToken,
+        interactionType,
+        externalId,
+        recipientId,
+        message,
+      });
+      invalidateLiveCacheForPage(fbPageId);
+      broadcastPageUpdateToSse(fbPageId, {
+        reason: 'manual_reply',
+        receivedAt: new Date().toISOString(),
+      });
+      res.json(reply);
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error ? err.message : 'មិនអាចផ្ញើសារឆ្លើយតបទៅ Facebook បានទេ។',
+      });
+    }
+  });
+
+  app.use(
+    '/api',
+    (
+      err: unknown,
+      _req: Request,
+      res: express.Response,
+      _next: express.NextFunction,
+    ) => {
+      console.error('Unhandled API error:', err);
+      if (res.headersSent) return;
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Internal server error',
+      });
+    },
+  );
+
+  return app;
+}

@@ -1,0 +1,436 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global primitive helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Validation blueprint: FacebookPage
+    function isValidFacebookPage(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'category',
+          'dailyChatTarget',
+          'dailyCommentTarget',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'category',
+          'pageHandle',
+          'fbPageId',
+          'autoSyncEnabled',
+          'lastSyncedAt',
+          'dailyChatTarget',
+          'dailyCommentTarget',
+          'isActive',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 50
+        && (!('pageHandle' in data) || (data.pageHandle is string && data.pageHandle.size() <= 80))
+        && (!('fbPageId' in data) || (data.fbPageId is string && data.fbPageId.size() <= 64 && data.fbPageId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('autoSyncEnabled' in data) || data.autoSyncEnabled is bool)
+        && (!('lastSyncedAt' in data) || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 40))
+        && data.dailyChatTarget is int
+        && data.dailyChatTarget >= 0
+        && data.dailyChatTarget <= 100000
+        && data.dailyCommentTarget is int
+        && data.dailyCommentTarget >= 0
+        && data.dailyCommentTarget <= 100000
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: DailyReport
+    function isValidDailyReport(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'pageId',
+          'pageName',
+          'date',
+          'chatCount',
+          'commentCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'pageId',
+          'pageName',
+          'date',
+          'chatCount',
+          'commentCount',
+          'note',
+          'syncSource',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.pageId is string
+        && isValidId(data.pageId)
+        && data.pageName is string
+        && data.pageName.size() >= 1
+        && data.pageName.size() <= 80
+        && data.date is string
+        && data.date.size() == 10
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.chatCount is int
+        && data.chatCount >= 0
+        && data.chatCount <= 1000000
+        && data.commentCount is int
+        && data.commentCount >= 0
+        && data.commentCount <= 1000000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && (!('syncSource' in data) || (data.syncSource is string && data.syncSource in ['manual', 'facebook']))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: PageInteraction
+    function isValidPageInteraction(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'pageId',
+          'pageName',
+          'interactionType',
+          'externalId',
+          'actorName',
+          'date',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'pageId',
+          'fbPageId',
+          'pageName',
+          'interactionType',
+          'externalId',
+          'actorId',
+          'actorName',
+          'message',
+          'date',
+          'occurredAt',
+          'permalinkUrl',
+          'responderId',
+          'responderName',
+          'replyMessage',
+          'repliedAt',
+          'replyToName',
+          'mediaType',
+          'mediaUrl',
+          'mediaPreviewUrl',
+          'mediaName',
+          'latestSenderRole',
+          'latestSenderName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.pageId is string
+        && isValidId(data.pageId)
+        && (!('fbPageId' in data) || (data.fbPageId is string && data.fbPageId.size() <= 64 && data.fbPageId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && data.pageName is string
+        && data.pageName.size() >= 1
+        && data.pageName.size() <= 80
+        && data.interactionType is string
+        && data.interactionType in ['comment', 'chat']
+        && data.externalId is string
+        && isValidId(data.externalId)
+        && (!('actorId' in data) || (data.actorId is string && data.actorId.size() <= 64 && data.actorId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && data.actorName is string
+        && data.actorName.size() >= 1
+        && data.actorName.size() <= 120
+        && (!('message' in data) || (data.message is string && data.message.size() <= 300))
+        && data.date is string
+        && data.date.size() == 10
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('occurredAt' in data) || (data.occurredAt is string && data.occurredAt.size() <= 40))
+        && (!('permalinkUrl' in data) || (data.permalinkUrl is string && data.permalinkUrl.size() <= 300))
+        && (!('responderId' in data) || (data.responderId is string && data.responderId.size() <= 64 && data.responderId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('responderName' in data) || (data.responderName is string && data.responderName.size() <= 120))
+        && (!('replyMessage' in data) || (data.replyMessage is string && data.replyMessage.size() <= 300))
+        && (!('repliedAt' in data) || (data.repliedAt is string && data.repliedAt.size() <= 40))
+        && (!('replyToName' in data) || (data.replyToName is string && data.replyToName.size() <= 120))
+        && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['', 'image', 'video', 'audio', 'sticker', 'file']))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2000))
+        && (!('mediaPreviewUrl' in data) || (data.mediaPreviewUrl is string && data.mediaPreviewUrl.size() <= 2000))
+        && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 200))
+        && (!('latestSenderRole' in data) || (data.latestSenderRole is string && data.latestSenderRole in ['', 'customer', 'responder']))
+        && (!('latestSenderName' in data) || (data.latestSenderName is string && data.latestSenderName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /pages/{pageId} {
+      allow get: if isSignedIn()
+        && isValidId(pageId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(pageId)
+        && isValidFacebookPage(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(pageId)
+        && existing().ownerId == request.auth.uid
+        && isValidFacebookPage(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'pageHandle', 'fbPageId', 'autoSyncEnabled', 'dailyChatTarget', 'dailyCommentTarget', 'isActive', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['autoSyncEnabled', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['lastSyncedAt', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(pageId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /dailyReports/{reportId} {
+      allow get: if isSignedIn()
+        && isValidId(reportId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidDailyReport(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/pages/$(incoming().pageId))
+        && get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(reportId)
+        && existing().ownerId == request.auth.uid
+        && isValidDailyReport(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().pageId == existing().pageId
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['chatCount', 'commentCount', 'note', 'syncSource', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['chatCount', 'commentCount', 'syncSource', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pageName', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(reportId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /pageInteractions/{interactionId} {
+      allow get: if isSignedIn()
+        && isValidId(interactionId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(interactionId)
+        && isValidPageInteraction(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/pages/$(incoming().pageId))
+        && get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(interactionId)
+        && existing().ownerId == request.auth.uid
+        && isValidPageInteraction(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().pageId == existing().pageId
+        && incoming().externalId == existing().externalId
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['actorId', 'actorName', 'message', 'occurredAt', 'permalinkUrl', 'pageName', 'responderId', 'responderName', 'replyMessage', 'repliedAt', 'replyToName', 'mediaType', 'mediaUrl', 'mediaPreviewUrl', 'mediaName', 'latestSenderRole', 'latestSenderName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pageName', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(interactionId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Validation blueprint: MissedSlaAlert
+    function isValidMissedSlaAlert(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'pageId',
+          'pageName',
+          'interactionId',
+          'interactionType',
+          'externalId',
+          'actorName',
+          'date',
+          'status',
+          'durationMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'pageId',
+          'fbPageId',
+          'pageName',
+          'interactionId',
+          'interactionType',
+          'externalId',
+          'actorId',
+          'actorName',
+          'message',
+          'date',
+          'occurredAt',
+          'detectedOverdueAt',
+          'responderId',
+          'responderName',
+          'replyMessage',
+          'repliedAt',
+          'status',
+          'durationMs',
+          'permalinkUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.pageId is string
+        && isValidId(data.pageId)
+        && (!('fbPageId' in data) || (data.fbPageId is string && data.fbPageId.size() <= 64 && data.fbPageId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && data.pageName is string
+        && data.pageName.size() >= 1
+        && data.pageName.size() <= 80
+        && data.interactionId is string
+        && isValidId(data.interactionId)
+        && data.interactionType is string
+        && data.interactionType in ['comment', 'chat']
+        && data.externalId is string
+        && isValidId(data.externalId)
+        && (!('actorId' in data) || (data.actorId is string && data.actorId.size() <= 64 && data.actorId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && data.actorName is string
+        && data.actorName.size() >= 1
+        && data.actorName.size() <= 120
+        && (!('message' in data) || (data.message is string && data.message.size() <= 300))
+        && data.date is string
+        && data.date.size() == 10
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('occurredAt' in data) || (data.occurredAt is string && data.occurredAt.size() <= 40))
+        && (!('detectedOverdueAt' in data) || (data.detectedOverdueAt is string && data.detectedOverdueAt.size() <= 40))
+        && (!('responderId' in data) || (data.responderId is string && data.responderId.size() <= 64 && data.responderId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('responderName' in data) || (data.responderName is string && data.responderName.size() <= 120))
+        && (!('replyMessage' in data) || (data.replyMessage is string && data.replyMessage.size() <= 300))
+        && (!('repliedAt' in data) || (data.repliedAt is string && data.repliedAt.size() <= 40))
+        && data.status is string
+        && data.status in ['unreplied', 'replied_late']
+        && data.durationMs is int
+        && data.durationMs >= 0
+        && data.durationMs <= 31536000000
+        && (!('permalinkUrl' in data) || (data.permalinkUrl is string && data.permalinkUrl.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /missedSlaAlerts/{alertId} {
+      allow get: if isSignedIn()
+        && isValidId(alertId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && isValidMissedSlaAlert(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/pages/$(incoming().pageId))
+        && get(/databases/$(database)/documents/pages/$(incoming().pageId)).data.ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(alertId)
+        && existing().ownerId == request.auth.uid
+        && isValidMissedSlaAlert(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().pageId == existing().pageId
+        && incoming().interactionId == existing().interactionId
+        && incoming().externalId == existing().externalId
+        && incoming().date == existing().date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'pageName',
+          'actorName',
+          'message',
+          'responderId',
+          'responderName',
+          'replyMessage',
+          'repliedAt',
+          'status',
+          'durationMs',
+          'permalinkUrl',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(alertId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

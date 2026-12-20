@@ -1,0 +1,509 @@
+{
+  "entities": {
+    "FacebookPage": {
+      "title": "FacebookPage",
+      "description": "A Facebook Page tracked by the user for daily chat and comment reporting.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this page record."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the Facebook Page."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Business category of the Facebook Page."
+        },
+        "pageHandle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional Facebook Page URL or handle."
+        },
+        "fbPageId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional connected Meta/Facebook Page ID for automated Graph API sync."
+        },
+        "autoSyncEnabled": {
+          "type": "boolean",
+          "description": "Whether daily automated Graph API sync is enabled for this Page."
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp of the most recent automatic sync."
+        },
+        "dailyChatTarget": {
+          "type": "integer",
+          "description": "Target chats per day (0 to 100000)."
+        },
+        "dailyCommentTarget": {
+          "type": "integer",
+          "description": "Target comments per day (0 to 100000)."
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether the page is actively tracked."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "category",
+        "dailyChatTarget",
+        "dailyCommentTarget",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyReport": {
+      "title": "DailyReport",
+      "description": "Daily report recording incoming Chat and Comment counts for a specific Facebook Page and date.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owner user."
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent FacebookPage document."
+        },
+        "pageName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Snapshot name of the Facebook Page."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Report date in YYYY-MM-DD format."
+        },
+        "chatCount": {
+          "type": "integer",
+          "description": "Number of people who entered Chat on this date (0 to 1000000)."
+        },
+        "commentCount": {
+          "type": "integer",
+          "description": "Number of Comments received on this date (0 to 1000000)."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional daily note or campaign remark."
+        },
+        "syncSource": {
+          "type": "string",
+          "enum": ["manual", "facebook"],
+          "description": "Indicates whether the report was entered manually or synced from Facebook Graph API."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "pageId",
+        "pageName",
+        "date",
+        "chatCount",
+        "commentCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PageInteraction": {
+      "title": "PageInteraction",
+      "description": "Individual commenter or chat participant synced from Facebook Graph API for a specific Page and date.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owner user."
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent FacebookPage document."
+        },
+        "fbPageId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Facebook Graph API Page ID."
+        },
+        "pageName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the Facebook Page."
+        },
+        "interactionType": {
+          "type": "string",
+          "enum": ["comment", "chat"],
+          "description": "Whether this interaction is a post Comment or Messenger Chat."
+        },
+        "externalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sanitized Facebook comment or conversation ID."
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional Facebook user/sender ID."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the commenter or chat participant."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional comment text or chat snippet."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Local interaction date in YYYY-MM-DD format."
+        },
+        "occurredAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp of the comment or conversation update."
+        },
+        "permalinkUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional Facebook post permalink URL."
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional Facebook ID of the person or Page that replied."
+        },
+        "responderName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional display name of the person or Page that replied to this comment or chat."
+        },
+        "replyMessage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional latest reply text sent by the responder."
+        },
+        "repliedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Optional ISO timestamp of the latest reply."
+        },
+        "replyToName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional name of the original commenter when this record is a nested reply."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["", "image", "video", "audio", "sticker", "file"],
+          "description": "Optional attachment type of the latest message in this interaction."
+        },
+        "mediaUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "description": "Optional HTTPS media URL of the latest attachment."
+        },
+        "mediaPreviewUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "description": "Optional HTTPS preview image URL for the latest video or image."
+        },
+        "mediaName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional attachment filename or label."
+        },
+        "latestSenderRole": {
+          "type": "string",
+          "enum": ["", "customer", "responder"],
+          "description": "Indicates whether the latest message was sent by customer (A) or responder (B)."
+        },
+        "latestSenderName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Display name of the sender of the latest message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "pageId",
+        "pageName",
+        "interactionType",
+        "externalId",
+        "actorName",
+        "date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MissedSlaAlert": {
+      "title": "MissedSlaAlert",
+      "description": "Automatic log of every incoming Chat or Comment left unreplied or replied >= 15 minutes late.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the owner user."
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent FacebookPage document."
+        },
+        "fbPageId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Facebook Graph API Page ID."
+        },
+        "pageName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the Facebook Page."
+        },
+        "interactionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the source PageInteraction document."
+        },
+        "interactionType": {
+          "type": "string",
+          "enum": ["comment", "chat"],
+          "description": "Whether this interaction is a post Comment or Messenger Chat."
+        },
+        "externalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sanitized Facebook comment or conversation ID."
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional Facebook user/sender ID."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Real display name of the customer."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Customer message snippet."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Local interaction date in YYYY-MM-DD format."
+        },
+        "occurredAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp when the customer sent the message."
+        },
+        "detectedOverdueAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp when the >=15-minute threshold was recorded."
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional Facebook ID of the responder if replied later."
+        },
+        "responderName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Real display name of the responder if replied later."
+        },
+        "replyMessage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Reply text if replied later."
+        },
+        "repliedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp of late reply."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unreplied", "replied_late"],
+          "description": "Current resolution state of this >=15-minute overdue alert."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Recorded delay duration in milliseconds (>= 900000)."
+        },
+        "permalinkUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional Facebook post permalink URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "pageId",
+        "pageName",
+        "interactionId",
+        "interactionType",
+        "externalId",
+        "actorName",
+        "date",
+        "status",
+        "durationMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/pages/{pageId}": {
+      "schema": {
+        "$ref": "#/entities/FacebookPage"
+      },
+      "description": "Stores Facebook Pages tracked by each user."
+    },
+    "/dailyReports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/DailyReport"
+      },
+      "description": "Stores daily Chat and Comment report entries linked to a FacebookPage."
+    },
+    "/pageInteractions/{interactionId}": {
+      "schema": {
+        "$ref": "#/entities/PageInteraction"
+      },
+      "description": "Stores synced Facebook commenter and chat participant names per Page."
+    },
+    "/missedSlaAlerts/{alertId}": {
+      "schema": {
+        "$ref": "#/entities/MissedSlaAlert"
+      },
+      "description": "Stores permanent overdue >=15-minute un-replied or late-reply incidents for the dedicated alert album."
+    }
+  }
+}
