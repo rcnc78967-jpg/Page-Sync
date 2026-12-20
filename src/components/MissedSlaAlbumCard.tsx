@@ -1,4 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ChevronDown, Filter, Search, X } from 'lucide-react';
 import {
   Album3D,
   Alert3D,
@@ -74,6 +76,49 @@ export function MissedSlaAlbumCard({
   const [statusFilter, setStatusFilter] = useState<AlbumStatusFilter>('all');
   const [albumPageFilter, setAlbumPageFilter] = useState<string>('all');
   const [expanded, setExpanded] = useState(true);
+  const [pageFilterOpen, setPageFilterOpen] = useState(false);
+  const [pageFilterClosing, setPageFilterClosing] = useState(false);
+  const [pageFilterSearch, setPageFilterSearch] = useState('');
+  const closeTimerRef = useRef<number | null>(null);
+
+  const openPageFilter = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setPageFilterClosing(false);
+    setPageFilterOpen(true);
+  };
+
+  const closePageFilter = () => {
+    if (!pageFilterOpen || pageFilterClosing) return;
+    setPageFilterClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      setPageFilterOpen(false);
+      setPageFilterClosing(false);
+      setPageFilterSearch('');
+      closeTimerRef.current = null;
+    }, 180);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!pageFilterOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closePageFilter();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pageFilterOpen, pageFilterClosing]);
 
   const pageScopedAlerts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -226,40 +271,50 @@ export function MissedSlaAlbumCard({
           </div>
         </div>
 
-        {/* Per-Page Missed Count Breakdown (1 ដង, 2 ដង per Page) */}
+        {/* Single Page Filter Trigger Button */}
         {counts.totalAll > 0 && selectedPageId === 'all' && pageBreakdown.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <span className="text-[11px] font-medium text-slate-500 mr-1">តាម Page៖</span>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <button
               type="button"
-              onClick={() => setAlbumPageFilter('all')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors whitespace-nowrap ${
-                effectivePageFilter === 'all'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              onClick={() => (pageFilterOpen ? closePageFilter() : openPageFilter())}
+              aria-expanded={pageFilterOpen}
+              aria-haspopup="dialog"
+              className={`btn-animated inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap shadow-2xs ${
+                effectivePageFilter !== 'all'
+                  ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
+                  : 'bg-white text-slate-800 border-slate-200 hover:border-rose-300 hover:bg-rose-50/60'
               }`}
             >
-              គ្រប់ Page ({formatNumber(counts.totalAll)} ដង)
-            </button>
-            {pageBreakdown.map((entry) => (
-              <button
-                key={entry.pageId}
-                type="button"
-                onClick={() =>
-                  setAlbumPageFilter((prev) => (prev === entry.pageId ? 'all' : entry.pageId))
-                }
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
-                  effectivePageFilter === entry.pageId
-                    ? 'bg-rose-600 text-white border-rose-600'
-                    : 'bg-rose-50/70 text-rose-900 border-rose-200 hover:bg-rose-100/80'
+              <Filter className="w-3.5 h-3.5 shrink-0" />
+              <span>Filter តាម Page</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] font-bold ${
+                  effectivePageFilter !== 'all'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-rose-100 text-rose-800'
                 }`}
               >
-                <span className="max-w-[140px] truncate">{entry.pageName}</span>
-                <span className="font-mono tabular-nums font-bold">
-                  {formatNumber(entry.count)} ដង
-                </span>
+                {effectivePageFilter !== 'all'
+                  ? `${pagesById.get(effectivePageFilter)?.name ?? 'Page'} (${formatNumber(counts.total)} ដង)`
+                  : `គ្រប់ Page (${formatNumber(pageBreakdown.length)})`}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                  pageFilterOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {effectivePageFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setAlbumPageFilter('all')}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 hover:text-rose-800 hover:bg-rose-50 rounded-md"
+              >
+                <X className="w-3 h-3" />
+                <span>សម្អាតតម្រង</span>
               </button>
-            ))}
+            )}
           </div>
         )}
 
@@ -465,6 +520,183 @@ export function MissedSlaAlbumCard({
           </div>
         )
       ) : null}
+
+      {/* Animated Floating Page Filter Modal */}
+      {pageFilterOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className={`fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-xs ${
+              pageFilterClosing ? 'filter-backdrop-out' : 'filter-backdrop-in'
+            }`}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Filter តាម Page"
+            onClick={closePageFilter}
+          >
+          <div
+            className={`w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[82vh] ${
+              pageFilterClosing ? 'filter-pop-out' : 'filter-pop-in'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Popup Header */}
+            <div className="px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-rose-50/80 via-white to-amber-50/40 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center shrink-0">
+                  <Filter className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    Filter តាម Page
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    ជ្រើសរើស Page ដើម្បីមើលកំណត់ត្រាមិន Reply ({formatNumber(pageBreakdown.length)} Page)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closePageFilter}
+                aria-label="បិទផ្ទាំង Filter"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Optional Search */}
+            {pageBreakdown.length > 5 && (
+              <div className="px-4 pt-3 pb-1">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={pageFilterSearch}
+                    onChange={(e) => setPageFilterSearch(e.target.value)}
+                    placeholder="ស្វែងរកឈ្មោះ Page..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-400"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Animated Page Options List */}
+            <div className="p-3 overflow-y-auto space-y-1.5 flex-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAlbumPageFilter('all');
+                  closePageFilter();
+                }}
+                style={{ '--stagger': 0 } as React.CSSProperties}
+                className={`animate-row-in w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left transition-all ${
+                  effectivePageFilter === 'all'
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                    : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold truncate">គ្រប់ Page ទាំងអស់</div>
+                  <div
+                    className={`text-[11px] mt-0.5 ${
+                      effectivePageFilter === 'all' ? 'text-slate-300' : 'text-slate-500'
+                    }`}
+                  >
+                    បង្ហាញកំណត់ត្រាសរុបពី {formatNumber(pageBreakdown.length)} Page
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-mono tabular-nums text-xs font-bold ${
+                      effectivePageFilter === 'all'
+                        ? 'bg-white/15 text-white'
+                        : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    {formatNumber(counts.totalAll)} ដង
+                  </span>
+                  {effectivePageFilter === 'all' && <Check3D className="w-4 h-4" />}
+                </div>
+              </button>
+
+              {pageBreakdown
+                .filter((entry) => {
+                  const q = pageFilterSearch.trim().toLowerCase();
+                  return !q || entry.pageName.toLowerCase().includes(q);
+                })
+                .map((entry, idx) => {
+                  const isSelected = effectivePageFilter === entry.pageId;
+                  return (
+                    <button
+                      key={entry.pageId}
+                      type="button"
+                      onClick={() => {
+                        setAlbumPageFilter((prev) =>
+                          prev === entry.pageId ? 'all' : entry.pageId,
+                        );
+                        closePageFilter();
+                      }}
+                      style={{ '--stagger': idx + 1 } as React.CSSProperties}
+                      className={`animate-row-in w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left transition-all ${
+                        isSelected
+                          ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                          : 'bg-rose-50/45 text-slate-900 border-rose-200/80 hover:bg-rose-50 hover:border-rose-300'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate">{entry.pageName}</div>
+                        <div
+                          className={`text-[11px] mt-0.5 ${
+                            isSelected ? 'text-rose-100' : 'text-rose-700'
+                          }`}
+                        >
+                          {entry.unrepliedCount > 0
+                            ? `ទុកចោលមិន Reply៖ ${formatNumber(entry.unrepliedCount)} ករណី`
+                            : 'បាន Reply យឺត ≥ ១៥ នាទី'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-mono tabular-nums text-xs font-bold ${
+                            isSelected
+                              ? 'bg-white/20 text-white'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {formatNumber(entry.count)} ដង
+                        </span>
+                        {isSelected && <Check3D className="w-4 h-4" />}
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+
+            {/* Popup Footer */}
+            <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAlbumPageFilter('all');
+                  closePageFilter();
+                }}
+                className="text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                បង្ហាញគ្រប់ Page
+              </button>
+              <button
+                type="button"
+                onClick={closePageFilter}
+                className="px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg"
+              >
+                បិទ
+              </button>
+            </div>
+          </div>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }

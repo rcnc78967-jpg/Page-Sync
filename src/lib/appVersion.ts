@@ -9,7 +9,7 @@ export interface AppVersionEntry {
 
 export const APP_NAME = 'PagePulse';
 export const APP_CREATOR = 'HOUT DARA';
-export const APP_CONTACT_EMAIL = 'rcnc78967@gmail.com';
+export const APP_CONTACT_EMAIL = 'darahouthr@gmail.com';
 export const APP_VERSION = 'v1.5.0';
 export const APP_RELEASE_DATE = '20/12/2026';
 
