@@ -932,23 +932,23 @@ export async function fetchDailyPageMetrics(
     }
   }
 
-  // 2. Fetch comments, nested replies, and commenter names across recent Page posts
+  // 2. Fetch comments, nested replies, and commenter names across recent Page posts (including boosted/ad dark posts)
   if (!rateLimited) {
     try {
-      const feedLimit = liveMode ? '15' : '25';
+      const feedLimit = liveMode ? '25' : '35';
       const feedEndpoints = ['feed', 'published_posts', 'posts'] as const;
-      const buildFeedUrl = (endpoint: string, fields: string) =>
+      const buildFeedUrl = (endpoint: string, fields: string, limitOverride?: string) =>
         `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/${endpoint}?${new URLSearchParams({
           fields,
-          limit: feedLimit,
+          limit: limitOverride || feedLimit,
           access_token: pageAccessToken,
         }).toString()}`;
 
       const feedFieldVariants = liveMode
         ? [
-            'id,created_time,permalink_url,comments.order(reverse_chronological).limit(30){id,created_time,from{id,name},message,attachment,permalink_url,comments.order(reverse_chronological).limit(12){id,created_time,from{id,name},message,attachment,permalink_url}}',
-            'id,created_time,permalink_url,comments.order(reverse_chronological).limit(30){id,created_time,from{id,name},message,permalink_url,comments.order(reverse_chronological).limit(12){id,created_time,from{id,name},message,permalink_url}}',
-            'id,created_time,permalink_url,comments.limit(30){id,created_time,from{id,name},message,permalink_url}',
+            'id,created_time,permalink_url,comments.order(reverse_chronological).limit(50){id,created_time,from{id,name},message,attachment,permalink_url,comments.order(reverse_chronological).limit(20){id,created_time,from{id,name},message,attachment,permalink_url}}',
+            'id,created_time,permalink_url,comments.order(reverse_chronological).limit(50){id,created_time,from{id,name},message,permalink_url,comments.order(reverse_chronological).limit(20){id,created_time,from{id,name},message,permalink_url}}',
+            'id,created_time,permalink_url,comments.limit(50){id,created_time,from{id,name},message,permalink_url}',
           ]
         : [
             'id,created_time,permalink_url,comments.order(reverse_chronological).limit(100){id,created_time,from{id,name},message,attachment,permalink_url,comments.order(reverse_chronological).limit(50){id,created_time,from{id,name},message,attachment,permalink_url}}',
@@ -958,131 +958,179 @@ export async function fetchDailyPageMetrics(
       let feedEndpointIndex = 0;
       let feedVariantIndex = 0;
       let feedUrl: string | null = buildFeedUrl(feedEndpoints[0], feedFieldVariants[0]);
+      const seenPostIds = new Set<string>();
 
-    const recordComment = (
-      comment: GraphCommentNode,
-      postPermalink: string,
-      parentAuthorName = '',
-    ) => {
-      const commentAuthorName =
-        (comment.from?.name || '').trim().slice(0, 120) || 'អ្នកប្រើប្រាស់ Facebook';
-      const commentAuthorId = comment.from?.id || '';
-      const childReplies = comment.comments?.data ?? [];
+      const recordComment = (
+        comment: GraphCommentNode,
+        postPermalink: string,
+        parentAuthorName = '',
+      ) => {
+        const commentAuthorName =
+          (comment.from?.name || '').trim().slice(0, 120) || 'អ្នកប្រើប្រាស់ Facebook';
+        const commentAuthorId = comment.from?.id || '';
+        const childReplies = comment.comments?.data ?? [];
 
-      const allRepliesSorted = [...childReplies].reverse().sort((a, b) => {
-        const ta = a.created_time ? Date.parse(a.created_time) : 0;
-        const tb = b.created_time ? Date.parse(b.created_time) : 0;
-        return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
-      });
+        const allRepliesSorted = [...childReplies].reverse().sort((a, b) => {
+          const ta = a.created_time ? Date.parse(a.created_time) : 0;
+          const tb = b.created_time ? Date.parse(b.created_time) : 0;
+          return (Number.isNaN(ta) ? 0 : ta) - (Number.isNaN(tb) ? 0 : tb);
+        });
 
-      const nonSelfReplies = allRepliesSorted.filter((reply) => {
-        const rName = (reply.from?.name || '').trim();
-        const rId = reply.from?.id || '';
-        if (!rName && !rId) return false;
-        if (commentAuthorId && rId) return rId !== commentAuthorId;
-        return rName !== commentAuthorName;
-      });
+        const nonSelfReplies = allRepliesSorted.filter((reply) => {
+          const rName = (reply.from?.name || '').trim();
+          const rId = reply.from?.id || '';
+          if (!rName && !rId) return false;
+          if (commentAuthorId && rId) return rId !== commentAuthorId;
+          return rName !== commentAuthorName;
+        });
 
-      const userReply = nonSelfReplies.find((r) => r.from?.id !== fbPageId);
-      const bestReply = userReply ?? nonSelfReplies[0];
-      const latestReplyNode =
-        allRepliesSorted.length > 0 ? allRepliesSorted[allRepliesSorted.length - 1] : undefined;
-      const latestContentNode = latestReplyNode ?? comment;
-      const latestNodeAtt = parseCommentAttachment(latestContentNode.attachment)[0];
-      const commentAtt = parseCommentAttachment(comment.attachment)[0];
-      const latestAtt =
-        latestNodeAtt ??
-        (latestContentNode !== comment && !(latestContentNode.message || '').trim()
-          ? commentAtt
-          : undefined);
-      const latestText =
-        (latestContentNode.message || '').trim() ||
-        (latestContentNode !== comment && !latestAtt ? (comment.message || '').trim() : '');
+        const userReply = nonSelfReplies.find((r) => r.from?.id !== fbPageId);
+        const bestReply = userReply ?? nonSelfReplies[0];
+        const latestReplyNode =
+          allRepliesSorted.length > 0 ? allRepliesSorted[allRepliesSorted.length - 1] : undefined;
+        const latestContentNode = latestReplyNode ?? comment;
+        const latestNodeAtt = parseCommentAttachment(latestContentNode.attachment)[0];
+        const commentAtt = parseCommentAttachment(comment.attachment)[0];
+        const latestAtt =
+          latestNodeAtt ??
+          (latestContentNode !== comment && !(latestContentNode.message || '').trim()
+            ? commentAtt
+            : undefined);
+        const latestText =
+          (latestContentNode.message || '').trim() ||
+          (latestContentNode !== comment && !latestAtt ? (comment.message || '').trim() : '');
 
-      const latestCommentSenderRole: 'customer' | 'responder' = (() => {
-        if (!latestReplyNode) return 'customer';
-        const lrId = latestReplyNode.from?.id || '';
-        const lrName = (latestReplyNode.from?.name || '').trim();
-        if (lrId && lrId === fbPageId) return 'responder';
-        if (commentAuthorId && lrId) {
-          return lrId === commentAuthorId ? 'customer' : 'responder';
-        }
-        if (lrName && lrName === commentAuthorName) return 'customer';
-        return 'responder';
-      })();
-      const latestCommentSenderName = (
-        (latestContentNode.from?.name || '').trim() ||
-        (latestCommentSenderRole === 'customer' ? commentAuthorName : safePageName)
-      ).slice(0, 120);
-
-      const bestReplyAtt = parseCommentAttachment(bestReply?.attachment)[0];
-      const bestReplyFallbackLabel =
-        bestReplyAtt?.type === 'audio'
-          ? 'Voice'
-          : bestReplyAtt?.type === 'video'
-            ? 'Video'
-            : bestReplyAtt?.type === 'image' || bestReplyAtt?.type === 'sticker'
-              ? 'Picture'
-              : bestReplyAtt?.type === 'file'
-                ? bestReplyAtt.name || 'File'
-                : '';
-
-      if (comment.created_time) {
-        const isPageSelf = Boolean(comment.from?.id && comment.from.id === fbPageId);
-        const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
-        const latestReplyDateKey = latestReplyNode?.created_time
-          ? toLocalDateKey(latestReplyNode.created_time, tzOffsetMinutes)
-          : '';
-        const inDateRange = Boolean(dateKey && dateSet.has(dateKey));
-        const replyInDateRange = Boolean(latestReplyDateKey && dateSet.has(latestReplyDateKey));
-        if (!isPageSelf && dateKey && (inDateRange || replyInDateRange)) {
-          if (inDateRange) {
-            commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
+        const latestCommentSenderRole: 'customer' | 'responder' = (() => {
+          if (!latestReplyNode) return 'customer';
+          const lrId = latestReplyNode.from?.id || '';
+          const lrName = (latestReplyNode.from?.name || '').trim();
+          if (lrId && lrId === fbPageId) return 'responder';
+          if (commentAuthorId && lrId) {
+            return lrId === commentAuthorId ? 'customer' : 'responder';
           }
-          const externalId = sanitizeSafeExternalId(
-            `cmt_${comment.id || `${dateKey}_${interactions.length}`}`,
-          );
-          if (!seenExternalIds.has(externalId)) {
-            seenExternalIds.add(externalId);
-            interactions.push({
-              fbPageId,
-              interactionType: 'comment',
-              externalId,
-              actorId: sanitizeActorId(comment.from?.id),
-              actorName: commentAuthorName,
-              message: latestText.slice(0, 300),
-              date: dateKey,
-              occurredAt: comment.created_time.slice(0, 40),
-              permalinkUrl: sanitizePermalink(comment.permalink_url) || postPermalink,
-              responderId: sanitizeActorId(bestReply?.from?.id),
-              responderName: (bestReply?.from?.name || (bestReply ? safePageName : '')).trim().slice(0, 120),
-              replyMessage: ((bestReply?.message || '').trim() || bestReplyFallbackLabel).slice(
-                0,
-                300,
-              ),
-              repliedAt: (bestReply?.created_time || '').trim().slice(0, 40),
-              replyToName: parentAuthorName.slice(0, 120),
-              mediaType: latestAtt?.type || '',
-              mediaUrl: (latestAtt?.url || '').slice(0, 2000),
-              mediaPreviewUrl: (latestAtt?.previewUrl || '').slice(0, 2000),
-              mediaName: (latestAtt?.name || '').slice(0, 200),
-              latestSenderRole: latestCommentSenderRole,
-              latestSenderName: latestCommentSenderName,
-            });
+          if (lrName && lrName === commentAuthorName) return 'customer';
+          return 'responder';
+        })();
+        const latestCommentSenderName = (
+          (latestContentNode.from?.name || '').trim() ||
+          (latestCommentSenderRole === 'customer' ? commentAuthorName : safePageName)
+        ).slice(0, 120);
+
+        const bestReplyAtt = parseCommentAttachment(bestReply?.attachment)[0];
+        const bestReplyFallbackLabel =
+          bestReplyAtt?.type === 'audio'
+            ? 'Voice'
+            : bestReplyAtt?.type === 'video'
+              ? 'Video'
+              : bestReplyAtt?.type === 'image' || bestReplyAtt?.type === 'sticker'
+                ? 'Picture'
+                : bestReplyAtt?.type === 'file'
+                  ? bestReplyAtt.name || 'File'
+                  : '';
+
+        if (comment.created_time) {
+          const isPageSelf = Boolean(comment.from?.id && comment.from.id === fbPageId);
+          const dateKey = toLocalDateKey(comment.created_time, tzOffsetMinutes);
+          const latestReplyDateKey = latestReplyNode?.created_time
+            ? toLocalDateKey(latestReplyNode.created_time, tzOffsetMinutes)
+            : '';
+          const inDateRange = Boolean(dateKey && dateSet.has(dateKey));
+          const replyInDateRange = Boolean(latestReplyDateKey && dateSet.has(latestReplyDateKey));
+          if (!isPageSelf && dateKey && (inDateRange || replyInDateRange)) {
+            const externalId = sanitizeSafeExternalId(
+              `cmt_${comment.id || `${dateKey}_${interactions.length}`}`,
+            );
+            if (!seenExternalIds.has(externalId)) {
+              seenExternalIds.add(externalId);
+              if (inDateRange) {
+                commentCounts.set(dateKey, (commentCounts.get(dateKey) ?? 0) + 1);
+              }
+              interactions.push({
+                fbPageId,
+                interactionType: 'comment',
+                externalId,
+                actorId: sanitizeActorId(comment.from?.id),
+                actorName: commentAuthorName,
+                message: latestText.slice(0, 300),
+                date: dateKey,
+                occurredAt: comment.created_time.slice(0, 40),
+                permalinkUrl: sanitizePermalink(comment.permalink_url) || postPermalink,
+                responderId: sanitizeActorId(bestReply?.from?.id),
+                responderName: (bestReply?.from?.name || (bestReply ? safePageName : ''))
+                  .trim()
+                  .slice(0, 120),
+                replyMessage: ((bestReply?.message || '').trim() || bestReplyFallbackLabel).slice(
+                  0,
+                  300,
+                ),
+                repliedAt: (bestReply?.created_time || '').trim().slice(0, 40),
+                replyToName: parentAuthorName.slice(0, 120),
+                mediaType: latestAtt?.type || '',
+                mediaUrl: (latestAtt?.url || '').slice(0, 2000),
+                mediaPreviewUrl: (latestAtt?.previewUrl || '').slice(0, 2000),
+                mediaName: (latestAtt?.name || '').slice(0, 200),
+                latestSenderRole: latestCommentSenderRole,
+                latestSenderName: latestCommentSenderName,
+              });
+            }
           }
         }
-      }
 
-      for (const reply of childReplies) {
-        recordComment(reply, postPermalink, commentAuthorName);
-      }
-    };
+        for (const reply of childReplies) {
+          recordComment(reply, postPermalink, commentAuthorName);
+        }
+      };
+
+      const commentDeadlineMs = Date.now() + (liveMode ? 8000 : 16000);
+      const maxCommentPagination = liveMode ? 0 : 2;
+
+      const processPostsList = async (postsList: NonNullable<GraphFeedResponse['data']>) => {
+        for (const post of postsList) {
+          if (post.id) {
+            if (seenPostIds.has(post.id)) continue;
+            seenPostIds.add(post.id);
+          }
+          const postPermalink = sanitizePermalink(post.permalink_url);
+          const firstPageComments = post.comments?.data ?? [];
+          if (post.comments?.paging?.next && liveMode) {
+            partialComment = true;
+          }
+          for (const comment of firstPageComments) {
+            recordComment(comment, postPermalink);
+          }
+
+          let nextCommentUrl = post.comments?.paging?.next;
+          let commentPages = 0;
+          while (
+            nextCommentUrl &&
+            isTrustedGraphNextUrl(nextCommentUrl) &&
+            commentPages < maxCommentPagination &&
+            Date.now() < commentDeadlineMs
+          ) {
+            try {
+              const { ok: cOk, body: cBody, usagePct: cUsage, estimatedRegainMinutes: cRegain } =
+                await fetchGraphJson<{
+                  data?: GraphCommentNode[];
+                  paging?: { next?: string };
+                }>(nextCommentUrl, 6000);
+              maxUsagePct = Math.max(maxUsagePct, cUsage);
+              maxRegainMinutes = Math.max(maxRegainMinutes, cRegain);
+              if (!cOk) break;
+              for (const comment of cBody.data ?? []) {
+                recordComment(comment, postPermalink);
+              }
+              nextCommentUrl = cBody.paging?.next;
+              commentPages += 1;
+            } catch {
+              break;
+            }
+          }
+        }
+      };
 
       let feedPages = 0;
       let feedFetched = false;
       const maxFeedPages = liveMode ? 1 : 4;
-      const maxCommentPagination = liveMode ? 0 : 2;
-      const commentDeadlineMs = Date.now() + (liveMode ? 6500 : 12000);
       while (feedUrl && feedPages < maxFeedPages && Date.now() < commentDeadlineMs) {
         const feedRes = await fetchGraphJson<GraphFeedResponse>(
           feedUrl,
@@ -1137,43 +1185,7 @@ export async function fetchDailyPageMetrics(
           continue;
         }
 
-        for (const post of postsList) {
-          const postPermalink = sanitizePermalink(post.permalink_url);
-          const firstPageComments = post.comments?.data ?? [];
-          if (post.comments?.paging?.next && liveMode) {
-            partialComment = true;
-          }
-          for (const comment of firstPageComments) {
-            recordComment(comment, postPermalink);
-          }
-
-          let nextCommentUrl = post.comments?.paging?.next;
-          let commentPages = 0;
-          while (
-            nextCommentUrl &&
-            isTrustedGraphNextUrl(nextCommentUrl) &&
-            commentPages < maxCommentPagination &&
-            Date.now() < commentDeadlineMs
-          ) {
-            try {
-              const { ok: cOk, body: cBody, usagePct: cUsage, estimatedRegainMinutes: cRegain } =
-                await fetchGraphJson<{
-                  data?: GraphCommentNode[];
-                  paging?: { next?: string };
-                }>(nextCommentUrl, 6000);
-              maxUsagePct = Math.max(maxUsagePct, cUsage);
-              maxRegainMinutes = Math.max(maxRegainMinutes, cRegain);
-              if (!cOk) break;
-              for (const comment of cBody.data ?? []) {
-                recordComment(comment, postPermalink);
-              }
-              nextCommentUrl = cBody.paging?.next;
-              commentPages += 1;
-            } catch {
-              break;
-            }
-          }
-        }
+        await processPostsList(postsList);
 
         if (!body.paging?.next || !isTrustedGraphNextUrl(body.paging.next)) {
           feedUrl = null;
@@ -1185,6 +1197,70 @@ export async function fetchDailyPageMetrics(
         }
         feedPages += 1;
       }
+
+      // Best-effort pass on /promotable_posts to capture comments on boosted posts & unpublished ad (dark) posts
+      if (
+        !rateLimited &&
+        maxUsagePct < 65 &&
+        Date.now() < commentDeadlineMs - 1000
+      ) {
+        try {
+          const promoLimit = liveMode ? '15' : '25';
+          let promoVariantIdx = 0;
+          let promoPages = 0;
+          const maxPromoPages = liveMode ? 1 : 2;
+          let promoUrl: string | null = buildFeedUrl(
+            'promotable_posts',
+            feedFieldVariants[0],
+            promoLimit,
+          );
+          while (promoUrl && promoPages < maxPromoPages && Date.now() < commentDeadlineMs) {
+            const promoRes = await fetchGraphJson<GraphFeedResponse>(
+              promoUrl,
+              liveMode ? 4500 : 6500,
+            );
+            maxUsagePct = Math.max(maxUsagePct, promoRes.usagePct);
+            maxRegainMinutes = Math.max(maxRegainMinutes, promoRes.estimatedRegainMinutes);
+            if (promoRes.status === 429 || promoRes.estimatedRegainMinutes > 0) {
+              rateLimited = true;
+              break;
+            }
+            const pBody: GraphFeedResponse = promoRes.body;
+            if (!promoRes.ok || pBody.error) {
+              const pCode = pBody.error?.code;
+              const pMsg = pBody.error?.message || '';
+              if (isMetaRateLimitCode(pCode) || isMetaRateLimitErrorMessage(pMsg)) {
+                rateLimited = true;
+                break;
+              }
+              const isFieldErr =
+                promoPages === 0 &&
+                (pCode === 100 || /nonexisting field|unsupported|invalid parameter/i.test(pMsg));
+              if (isFieldErr && promoVariantIdx + 1 < feedFieldVariants.length) {
+                promoVariantIdx += 1;
+                promoUrl = buildFeedUrl(
+                  'promotable_posts',
+                  feedFieldVariants[promoVariantIdx],
+                  promoLimit,
+                );
+                continue;
+              }
+              break;
+            }
+            feedFetched = true;
+            await processPostsList(pBody.data ?? []);
+            if (!pBody.paging?.next || !isTrustedGraphNextUrl(pBody.paging.next)) {
+              promoUrl = null;
+            } else {
+              promoUrl = pBody.paging.next;
+            }
+            promoPages += 1;
+          }
+        } catch {
+          // Best-effort only: never fail primary /feed comment sync if /promotable_posts is unavailable
+        }
+      }
+
       if (feedFetched) {
         commentErrorMsg = null;
         commentSynced = true;
