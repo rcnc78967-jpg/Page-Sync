@@ -16,6 +16,7 @@ import {
   Video3D,
   Volume3D,
 } from './Icons3D';
+import { MessengerVoiceBubble } from './MessengerVoiceBubble';
 import {
   BOT_CATEGORIES,
   BOT_ICON_EMOJIS,
@@ -213,6 +214,10 @@ export function ChatBotsView({
   }, [chatBots, pageFilter, categoryFilter, searchQuery]);
 
   const totalApproxBytes = useMemo(() => estimateStepsBytes(form.steps), [form.steps]);
+  const cloudMediaCount = useMemo(
+    () => form.steps.filter((s) => s.type !== 'text' && Boolean((s.url || '').trim()) && !s.dataUrl).length,
+    [form.steps],
+  );
   const totalDelaySeconds = useMemo(
     () => getTotalSequenceDelaySeconds(form.steps),
     [form.steps],
@@ -496,16 +501,18 @@ export function ChatBotsView({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
 
+      // Prefer AAC/MP4 (native Messenger Voice Note codec across iOS, Android & Desktop)
       const preferredTypes = [
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
         'audio/webm;codecs=opus',
         'audio/webm',
-        'audio/mp4',
         'audio/ogg;codecs=opus',
       ];
       const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
       const recorder = new MediaRecorder(stream, {
         ...(supportedType ? { mimeType: supportedType } : {}),
-        audioBitsPerSecond: 32000,
+        audioBitsPerSecond: 64000,
       });
 
       chunksRef.current = [];
@@ -537,9 +544,12 @@ export function ChatBotsView({
               ...s,
               dataUrl: '',
               url: uploaded.url,
-              name: fileName,
+              name: fileName.replace(/\.(webm|ogg)$/i, '.mp3'),
             }));
-            setOneStepSuccess(targetId, 'បាន Upload សំឡេងថតទៅ Cloudinary រួចរាល់');
+            setOneStepSuccess(
+              targetId,
+              'បាន Upload Voice សំឡេងរួចរាល់ — ផ្ញើទៅអតិថិជនជា Voice Messenger ពិតៗ',
+            );
           } else {
             const dataUrl = await readAudioFileToDataUrl(blob, rawMime);
             updateStep(targetId, (s) => ({
@@ -559,6 +569,7 @@ export function ChatBotsView({
         }
       };
 
+      const maxRecordSeconds = cloudinaryReady ? 180 : 60;
       recorderRef.current = recorder;
       recorder.start(250);
       setRecordingStepId(stepId);
@@ -566,7 +577,7 @@ export function ChatBotsView({
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => {
           const next = s + 1;
-          if (next >= 60 && recorderRef.current?.state === 'recording') {
+          if (next >= maxRecordSeconds && recorderRef.current?.state === 'recording') {
             recorderRef.current.stop();
           }
           return next;
@@ -622,7 +633,9 @@ export function ChatBotsView({
     }
 
     if (totalApproxBytes > SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX) {
-      setFormError('ទំហំរូបភាព និងសំឡេងរួមគ្នាធំពេក (លើស 900 KB)។ សូមបន្ថយទំហំ ឬប្រើ Link HTTPS សិន។');
+      setFormError(
+        `ទំហំទិន្នន័យ Bot ធំពេក (លើស ${Math.round(SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX / 1024)} KB)។ សូម Upload រូបភាព/សំឡេង/វីដេអូតាម Cloudinary ដើម្បីផ្ទុកឯកសារធំៗបានច្រើន។`,
+      );
       return;
     }
 
@@ -886,17 +899,15 @@ export function ChatBotsView({
                   )}
 
                   {firstAudio && (
-                    <div className="rounded-xl bg-rose-50/60 border border-rose-200/70 p-2 space-y-1">
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-700">
-                        <Volume3D className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{firstAudio.name || 'សំឡេង Voice'}</span>
+                    <div className="rounded-xl bg-blue-50/50 border border-blue-200/60 p-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1.5 text-[11px] font-medium text-blue-800">
+                        <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                          <Volume3D className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{firstAudio.name || 'Voice Messenger'}</span>
+                        </span>
+                        <span className="text-[10px] text-blue-600 shrink-0">Voice ពិត</span>
                       </div>
-                      <audio
-                        controls
-                        preload="none"
-                        src={firstAudio.dataUrl || firstAudio.url}
-                        className="w-full h-8"
-                      />
+                      <MessengerVoiceBubble compact src={firstAudio.dataUrl || firstAudio.url} />
                     </div>
                   )}
 
@@ -1432,16 +1443,19 @@ export function ChatBotsView({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-800">
                                 <Mic3D className="w-4 h-4" />
-                                <span>សំឡេង / Voice (ផ្ញើក្នុង Messenger Chat)</span>
+                                <span>Voice សំឡេង (ផ្ញើជា Voice Messenger ពិតៗ)</span>
                               </span>
                               <div className="flex items-center gap-1.5">
                                 {isRecordingThis ? (
                                   <button
                                     type="button"
                                     onClick={stopRecording}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
                                   >
-                                    <span>បញ្ឈប់ថត ({recordSeconds}s)</span>
+                                    <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                                    <span>
+                                      បញ្ឈប់ថត ({recordSeconds}s / {cloudinaryReady ? '180s' : '60s'})
+                                    </span>
                                   </button>
                                 ) : (
                                   <button
@@ -1450,7 +1464,7 @@ export function ChatBotsView({
                                     disabled={isProcessingThis || Boolean(recordingStepId)}
                                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg disabled:opacity-50"
                                   >
-                                    <span>ថតសំឡេង</span>
+                                    <span>ថត Voice</span>
                                   </button>
                                 )}
 
@@ -1485,14 +1499,14 @@ export function ChatBotsView({
                             )}
 
                             {step.dataUrl || step.url ? (
-                              <div className="space-y-2 bg-white border border-slate-200 rounded-xl p-2.5">
-                                <audio controls src={step.dataUrl || step.url} className="w-full h-9" />
+                              <div className="space-y-2 bg-white border border-blue-200/80 rounded-xl p-2.5">
+                                <MessengerVoiceBubble src={step.dataUrl || step.url} />
                                 <div className="flex items-center justify-between text-xs text-slate-600 gap-2">
                                   <span className="truncate">
                                     {step.name || 'Voice'} ·{' '}
                                     {step.dataUrl
                                       ? formatBytesKb(step.dataUrl.length)
-                                      : 'រក្សាទុកលើ Cloud / HTTPS'}
+                                      : 'រក្សាទុកលើ Cloud (ផ្ញើជា Voice Messenger ពិតៗ)'}
                                   </span>
                                   <button
                                     type="button"
@@ -1696,10 +1710,12 @@ export function ChatBotsView({
               </div>
 
               {/* Storage meter */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-slate-600">
-                  <span>ទំហំរក្សាទុកក្នុង Bot នេះ (គ្រប់ជំហានរួមគ្នា)</span>
-                  <span className={usagePercent > 90 ? 'text-red-600 font-semibold' : 'font-medium'}>
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
+                  <span className="font-semibold">
+                    ទំហំរក្សាទុកក្នុង Bot នេះ (គ្រប់ជំហានរួមគ្នា)
+                  </span>
+                  <span className={usagePercent > 90 ? 'text-red-600 font-semibold font-mono' : 'font-medium font-mono'}>
                     {formatBytesKb(totalApproxBytes)} / {formatBytesKb(SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX)}
                   </span>
                 </div>
@@ -1714,6 +1730,22 @@ export function ChatBotsView({
                     }`}
                     style={{ width: `${usagePercent}%` }}
                   />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-0.5">
+                  <span>
+                    ជំហានសរុប៖{' '}
+                    <strong className="text-slate-800">
+                      {form.steps.length}/{SCHEMA_LIMITS.BOT_MAX_STEPS}
+                    </strong>{' '}
+                    · អក្សររហូតដល់ {SCHEMA_LIMITS.BOT_TEXT_MAX} តួ/សារ
+                  </span>
+                  {cloudinaryReady ? (
+                    <span className="text-emerald-700 font-medium">
+                      Cloudinary Cloud៖ {cloudMediaCount} ឯកសារ (វីដេអូ/សំឡេង 25 MB · រូប 10 MB/ឯកសារ)
+                    </span>
+                  ) : (
+                    <span>បើក Cloudinary ដើម្បីផ្ទុកវីដេអូ/រូប/សំឡេងធំៗបានច្រើន</span>
+                  )}
                 </div>
               </div>
             </div>

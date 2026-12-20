@@ -1682,7 +1682,9 @@ function normalizeChatBotPayload(input: ChatBotInput) {
     approxBytes += s.text.length + s.dataUrl.length + s.url.length + s.name.length + 64;
   }
   if (approxBytes > SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX) {
-    throw new Error('ទំហំរូបភាព និងសំឡេងរួមគ្នាធំពេក (លើស 900 KB)។ សូមបង្រួមរូប ប្រើសំឡេងខ្លី ឬដាក់ Link HTTPS។');
+    throw new Error(
+      `ទំហំទិន្នន័យ Bot ធំពេក (លើស ${Math.round(SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX / 1024)} KB)។ សូម Upload រូបភាព/សំឡេង/វីដេអូតាម Cloudinary ដើម្បីផ្ទុកឯកសារធំៗបានច្រើន។`,
+    );
   }
 
   return {

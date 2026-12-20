@@ -576,7 +576,7 @@
         },
         "steps": {
           "type": "array",
-          "description": "Ordered sequence of human-like chat steps (max 15) with delaySeconds between messages.",
+          "description": "Ordered sequence of human-like chat steps (max 50) with delaySeconds between messages.",
           "items": {
             "type": "object",
             "properties": {

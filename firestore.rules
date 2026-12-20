@@ -474,7 +474,7 @@ service cloud.firestore {
         && data.title.size() <= 80
         && (!('category' in data) || (data.category is string && data.category.size() <= 40))
         && (!('emoji' in data) || (data.emoji is string && data.emoji.size() <= 16))
-        && (!('text' in data) || (data.text is string && data.text.size() <= 1500))
+        && (!('text' in data) || (data.text is string && data.text.size() <= 2000))
         && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 450000 && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$'))))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000 && (data.imageUrl == '' || data.imageUrl.matches('^https://.*'))))
         && (!('audioDataUrl' in data) || (data.audioDataUrl is string && data.audioDataUrl.size() <= 450000 && (data.audioDataUrl == '' || data.audioDataUrl.matches('^data:audio/(mpeg|mp3|mp4|x-m4a|m4a|ogg|webm|wav|aac);base64,[A-Za-z0-9+/=]+$'))))
@@ -482,7 +482,7 @@ service cloud.firestore {
         && (!('audioName' in data) || (data.audioName is string && data.audioName.size() <= 120))
         && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 2000 && (data.videoUrl == '' || data.videoUrl.matches('^https://.*'))))
         && (!('videoName' in data) || (data.videoName is string && data.videoName.size() <= 120))
-        && (!('steps' in data) || (data.steps is list && data.steps.size() <= 15))
+        && (!('steps' in data) || (data.steps is list && data.steps.size() <= 50))
         && data.sortOrder is int
         && data.sortOrder >= 0
         && data.sortOrder <= 100000

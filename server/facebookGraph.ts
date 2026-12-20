@@ -1854,7 +1854,13 @@ async function sendMessengerAttachmentPart(params: {
     access_token: pageAccessToken,
   }).toString()}`;
 
-  const safeHttpsUrl = isSafePublicMediaHttpsUrl(part.url);
+  const rawSafeHttpsUrl = isSafePublicMediaHttpsUrl(part.url);
+  const safeHttpsUrl =
+    rawSafeHttpsUrl &&
+    part.type === 'audio' &&
+    /^https:\/\/res\.cloudinary\.com\/[^/]+\/video\/upload\//i.test(rawSafeHttpsUrl)
+      ? rawSafeHttpsUrl.replace(/\.(webm|ogg|oga|wav|opus|flac)(\?.*)?$/i, '.mp3$2')
+      : rawSafeHttpsUrl;
   if (safeHttpsUrl) {
     const resp = await fetch(url, {
       method: 'POST',

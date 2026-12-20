@@ -119,9 +119,10 @@ function normalizeCloudinaryDeliveryUrl(
     throw new Error('Link ទទួលបានពី Cloudinary មិនត្រូវគ្នានឹង CLOUDINARY_CLOUD_NAME ទេ។');
   }
 
-  // Convert browser-recorded .webm audio to .mp3 via Cloudinary delivery URL for broad Messenger/iOS compatibility
-  if (kind === 'audio' && parsed.pathname.toLowerCase().endsWith('.webm')) {
-    parsed.pathname = parsed.pathname.replace(/\.webm$/i, '.mp3');
+  // Convert browser-recorded/uploaded non-universal audio formats to .mp3 via Cloudinary delivery URL
+  // so Meta Messenger renders them as native playable voice messages across iOS, Android, and Web.
+  if (kind === 'audio' && /\.(webm|ogg|oga|wav|opus|flac)$/i.test(parsed.pathname)) {
+    parsed.pathname = parsed.pathname.replace(/\.(webm|ogg|oga|wav|opus|flac)$/i, '.mp3');
   }
 
   return parsed.toString();
