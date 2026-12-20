@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -1208,7 +1209,8 @@ export async function syncMissedSlaAlertsBatch(
     try {
       await Promise.all(
         chunk.map(async (c) => {
-          const snap = await getDoc(doc(db, MISSED_SLA_COLLECTION, c.alertId));
+          const ref = doc(db, MISSED_SLA_COLLECTION, c.alertId);
+          const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
           if (snap.exists()) {
             const d = snap.data();
             existingSnapshotMap.set(c.alertId, {
@@ -1334,12 +1336,84 @@ export async function syncMissedSlaAlertsBatch(
       try {
         await batch.commit();
         saved += ops;
-      } catch (error) {
-        handleFirestoreError(
-          error,
-          OperationType.WRITE,
-          `${MISSED_SLA_COLLECTION}/${chunk[0]?.alertId ?? ''}`,
-        );
+      } catch {
+        // Retry each candidate individually using fresh server state so one stale/conflicting doc never blocks the batch
+        let lastErr: unknown = null;
+        let lastFailedId = chunk[0]?.alertId ?? '';
+        for (const c of chunk) {
+          const it = c.interaction;
+          const docRef = doc(db, MISSED_SLA_COLLECTION, c.alertId);
+          const pageName = sanitizeText(c.pageName, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
+          const actorName =
+            sanitizeText(it.actorName, SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកប្រើប្រាស់ Facebook';
+          const message = sanitizeText(it.message || '', SCHEMA_LIMITS.NOTE_MAX);
+          const responderId = (it.responderId || '')
+            .replace(/[^a-zA-Z0-9_-]/g, '')
+            .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
+          const responderName = sanitizeText(it.responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX);
+          const replyMessage = sanitizeText(it.replyMessage || '', SCHEMA_LIMITS.NOTE_MAX);
+          const repliedAt = sanitizeText(it.repliedAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
+          const permalinkUrl = sanitizeText(it.permalinkUrl || '', SCHEMA_LIMITS.PERMALINK_MAX);
+          const safeDurationMs = clampInt(c.durationMs, 0, 31536000000);
+          try {
+            const liveSnap = await getDocFromServer(docRef);
+            if (liveSnap.exists()) {
+              await updateDoc(docRef, {
+                pageName,
+                actorName,
+                message,
+                responderId,
+                responderName,
+                replyMessage,
+                repliedAt,
+                status: c.status,
+                durationMs: safeDurationMs,
+                permalinkUrl,
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              await setDoc(docRef, {
+                ownerId: uid,
+                pageId: it.pageId,
+                fbPageId: (it.fbPageId || '')
+                  .replace(/[^a-zA-Z0-9_-]/g, '')
+                  .slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX),
+                pageName,
+                interactionId: it.id,
+                interactionType: it.interactionType === 'chat' ? 'chat' : 'comment',
+                externalId: it.externalId,
+                actorId: (it.actorId || '')
+                  .replace(/[^a-zA-Z0-9_-]/g, '')
+                  .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX),
+                actorName,
+                message,
+                date: it.date,
+                occurredAt: sanitizeText(it.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX),
+                detectedOverdueAt: nowIso,
+                responderId,
+                responderName,
+                replyMessage,
+                repliedAt,
+                status: c.status,
+                durationMs: safeDurationMs,
+                permalinkUrl,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            saved += 1;
+          } catch (singleErr) {
+            lastErr = singleErr;
+            lastFailedId = c.alertId;
+          }
+        }
+        if (lastErr) {
+          handleFirestoreError(
+            lastErr,
+            OperationType.WRITE,
+            `${MISSED_SLA_COLLECTION}/${lastFailedId}`,
+          );
+        }
       }
     }
   }
