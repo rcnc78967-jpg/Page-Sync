@@ -22,6 +22,15 @@ export const SCHEMA_LIMITS = {
   TARGET_MAX: 100000,
   COUNT_MIN: 0,
   COUNT_MAX: 1000000,
+  BOT_TITLE_MAX: 80,
+  BOT_CATEGORY_MAX: 40,
+  BOT_EMOJI_MAX: 16,
+  BOT_TEXT_MAX: 1500,
+  BOT_DATA_URL_MAX: 450000,
+  BOT_NAME_MAX: 120,
+  BOT_TOTAL_BYTES_MAX: 900000,
+  BOT_MAX_STEPS: 15,
+  BOT_STEP_DELAY_MAX: 3600,
 } as const;
 
 export type SyncSource = 'manual' | 'facebook';
@@ -144,3 +153,58 @@ export function clampInt(value: number, min: number, max: number): number {
 export function sanitizeText(value: string, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }
+
+export type ChatBotStepType = 'text' | 'image' | 'audio' | 'video';
+
+export interface ChatBotStep {
+  id: string;
+  type: ChatBotStepType;
+  delaySeconds: number;
+  text: string;
+  dataUrl: string;
+  url: string;
+  name: string;
+}
+
+export interface ChatBot {
+  id: string;
+  ownerId: string;
+  pageId: string; // '' means available on all Facebook Pages
+  pageName: string;
+  title: string;
+  category: string;
+  emoji: string;
+  text: string;
+  imageDataUrl: string;
+  imageUrl: string;
+  audioDataUrl: string;
+  audioUrl: string;
+  audioName: string;
+  videoUrl: string;
+  videoName: string;
+  steps?: ChatBotStep[];
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface ChatBotInput {
+  pageId: string;
+  pageName: string;
+  title: string;
+  category: string;
+  emoji: string;
+  text: string;
+  imageDataUrl: string;
+  imageUrl: string;
+  audioDataUrl: string;
+  audioUrl: string;
+  audioName: string;
+  videoUrl: string;
+  videoName: string;
+  steps?: ChatBotStep[];
+  sortOrder?: number;
+  isActive: boolean;
+}
+

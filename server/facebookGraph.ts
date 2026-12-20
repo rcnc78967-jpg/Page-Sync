@@ -1760,6 +1760,184 @@ export async function fetchInteractionThread(params: {
   };
 }
 
+export interface ReplyAttachmentInput {
+  type: 'image' | 'audio' | 'video';
+  dataUrl?: string;
+  url?: string;
+  name?: string;
+}
+
+export interface ReplySentPart {
+  type: 'text' | 'image' | 'audio' | 'video';
+  id: string;
+  url?: string;
+  name?: string;
+}
+
+const IMAGE_DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
+const AUDIO_DATA_URL_RE =
+  /^data:(audio\/(?:mpeg|mp3|mp4|x-m4a|m4a|ogg|webm|wav|aac));base64,([A-Za-z0-9+/=]+)$/;
+
+const MAX_INLINE_MEDIA_BYTES = 450 * 1024;
+
+function isSafePublicMediaHttpsUrl(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.length > 2000) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host === '[::1]' ||
+      host === '::1' ||
+      /^0\./.test(host) ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return '';
+    }
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
+function mimeToExt(mime: string): string {
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('gif')) return 'gif';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+  if (mime.includes('mp4') || mime.includes('m4a')) return 'm4a';
+  if (mime.includes('ogg')) return 'ogg';
+  if (mime.includes('webm')) return 'webm';
+  if (mime.includes('wav')) return 'wav';
+  if (mime.includes('aac')) return 'aac';
+  return 'mp3';
+}
+
+function parseValidatedMediaDataUrl(
+  raw: string | undefined,
+  kind: 'image' | 'audio',
+): { mime: string; buffer: Buffer; ext: string } | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  const match = kind === 'image' ? IMAGE_DATA_URL_RE.exec(trimmed) : AUDIO_DATA_URL_RE.exec(trimmed);
+  if (!match) return null;
+  const rawMime = match[1].toLowerCase();
+  const normalizedMime =
+    rawMime === 'image/jpg'
+      ? 'image/jpeg'
+      : rawMime === 'audio/mp3'
+        ? 'audio/mpeg'
+        : rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a'
+          ? 'audio/mp4'
+          : rawMime;
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > MAX_INLINE_MEDIA_BYTES) return null;
+  return { mime: normalizedMime, buffer, ext: mimeToExt(normalizedMime) };
+}
+
+async function sendMessengerAttachmentPart(params: {
+  fbPageId: string;
+  pageAccessToken: string;
+  recipientId: string;
+  part: ReplyAttachmentInput;
+}): Promise<{ id: string; url?: string; name?: string }> {
+  const { fbPageId, pageAccessToken, recipientId, part } = params;
+  const url = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/messages?${new URLSearchParams({
+    access_token: pageAccessToken,
+  }).toString()}`;
+
+  const safeHttpsUrl = isSafePublicMediaHttpsUrl(part.url);
+  if (safeHttpsUrl) {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: { id: recipientId },
+        messaging_type: 'RESPONSE',
+        message: {
+          attachment: {
+            type: part.type,
+            payload: { url: safeHttpsUrl, is_reusable: true },
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = (await resp.json()) as {
+      message_id?: string;
+      error?: { message?: string; code?: number };
+    };
+    if (!resp.ok || data.error) {
+      const code = data.error?.code;
+      const errMsg = data.error?.message || `មិនអាចផ្ញើ ${part.type} ទៅ Messenger បានទេ។`;
+      throw new Error(code ? `(#${code}) ${errMsg}` : errMsg);
+    }
+    return {
+      id: data.message_id || `media_${part.type}_${Date.now()}`,
+      url: safeHttpsUrl,
+      name: part.name,
+    };
+  }
+
+  if (part.type === 'video') {
+    throw new Error('សម្រាប់វីដេអូ សូមប្រើ Link HTTPS ផ្ទាល់ (.mp4 ឬ CDN)។');
+  }
+
+  const parsed = parseValidatedMediaDataUrl(part.dataUrl, part.type);
+  if (!parsed) {
+    throw new Error(
+      part.type === 'image'
+        ? 'ទម្រង់ ឬទំហំរូបភាពមិនត្រឹមត្រូវ (អតិបរមា 450 KB)។'
+        : 'ទម្រង់ ឬទំហំសំឡេងមិនត្រឹមត្រូវ (អតិបរមា 450 KB)។',
+    );
+  }
+
+  const form = new FormData();
+  form.append('recipient', JSON.stringify({ id: recipientId }));
+  form.append('messaging_type', 'RESPONSE');
+  form.append(
+    'message',
+    JSON.stringify({
+      attachment: {
+        type: part.type,
+        payload: { is_reusable: true },
+      },
+    }),
+  );
+  const safeFileName = (part.name || `${part.type}.${parsed.ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const finalName = safeFileName.includes('.') ? safeFileName : `${safeFileName}.${parsed.ext}`;
+  const blob = new Blob([new Uint8Array(parsed.buffer)], { type: parsed.mime });
+  form.append('filedata', blob, finalName);
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = (await resp.json()) as {
+    message_id?: string;
+    error?: { message?: string; code?: number };
+  };
+  if (!resp.ok || data.error) {
+    const code = data.error?.code;
+    const errMsg = data.error?.message || `មិនអាចផ្ញើឯកសារ ${part.type} ទៅ Messenger បានទេ។`;
+    throw new Error(code ? `(#${code}) ${errMsg}` : errMsg);
+  }
+  return {
+    id: data.message_id || `media_${part.type}_${Date.now()}`,
+    url: part.dataUrl,
+    name: part.name || finalName,
+  };
+}
+
 export async function sendInteractionReply(params: {
   fbPageId: string;
   pageName: string;
@@ -1767,8 +1945,16 @@ export async function sendInteractionReply(params: {
   interactionType: 'chat' | 'comment';
   externalId: string;
   recipientId?: string;
-  message: string;
-}): Promise<{ id: string; createdTime: string; senderName: string; text: string }> {
+  message?: string;
+  attachments?: ReplyAttachmentInput[];
+}): Promise<{
+  id: string;
+  createdTime: string;
+  senderName: string;
+  text: string;
+  sentParts: ReplySentPart[];
+  warnings?: string[];
+}> {
   const {
     fbPageId,
     pageName,
@@ -1776,53 +1962,118 @@ export async function sendInteractionReply(params: {
     interactionType,
     externalId,
     recipientId = '',
-    message,
+    message = '',
+    attachments = [],
   } = params;
 
   const trimmed = message.trim();
-  if (!trimmed) {
-    throw new Error('សូមវាយបញ្ចូលសារជាមុនសិន។');
+  const validAttachments = attachments.slice(0, 3);
+  if (!trimmed && validAttachments.length === 0) {
+    throw new Error('សូមវាយបញ្ចូលសារ ឬភ្ជាប់រូបភាព/សំឡេង/វីដេអូ ជាមុនសិន។');
   }
   if (!NUMERIC_ID_REGEX.test(fbPageId)) {
     throw new Error('Invalid Facebook Page ID');
   }
+
+  const createdTime = new Date().toISOString();
+  const sentParts: ReplySentPart[] = [];
+  const warnings: string[] = [];
 
   if (interactionType === 'chat') {
     if (!recipientId || !NUMERIC_ID_REGEX.test(recipientId)) {
       throw new Error('មិនមាន ID អ្នកទទួល Messenger ដើម្បីផ្ញើសារតបទេ។');
     }
 
-    const url = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/messages?${new URLSearchParams({
-      access_token: pageAccessToken,
-    }).toString()}`;
+    if (trimmed) {
+      const url = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/messages?${new URLSearchParams({
+        access_token: pageAccessToken,
+      }).toString()}`;
 
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipient: { id: recipientId },
-        messaging_type: 'RESPONSE',
-        message: { text: trimmed },
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipient: { id: recipientId },
+          messaging_type: 'RESPONSE',
+          message: { text: trimmed },
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
 
-    const data = (await resp.json()) as {
-      message_id?: string;
-      error?: { message?: string; code?: number };
-    };
-    if (!resp.ok || data.error) {
-      const code = data.error?.code;
-      const errMsg = data.error?.message || 'មិនអាចផ្ញើសារ Messenger តបបានទេ។';
-      throw new Error(code ? `(#${code}) ${errMsg}` : errMsg);
+      const data = (await resp.json()) as {
+        message_id?: string;
+        error?: { message?: string; code?: number };
+      };
+      if (!resp.ok || data.error) {
+        const code = data.error?.code;
+        const errMsg = data.error?.message || 'មិនអាចផ្ញើសារ Messenger តបបានទេ។';
+        throw new Error(code ? `(#${code}) ${errMsg}` : errMsg);
+      }
+
+      sentParts.push({
+        type: 'text',
+        id: data.message_id || `reply_${Date.now()}`,
+      });
     }
 
+    for (const part of validAttachments) {
+      try {
+        const sent = await sendMessengerAttachmentPart({
+          fbPageId,
+          pageAccessToken,
+          recipientId,
+          part,
+        });
+        sentParts.push({
+          type: part.type,
+          id: sent.id,
+          url: sent.url,
+          name: sent.name,
+        });
+      } catch (err) {
+        const label =
+          part.type === 'image' ? 'រូបភាព' : part.type === 'audio' ? 'សំឡេង' : 'វីដេអូ';
+        warnings.push(
+          `${label}: ${err instanceof Error ? err.message : 'មិនអាចផ្ញើបានទេ។'}`,
+        );
+      }
+    }
+
+    if (sentParts.length === 0) {
+      throw new Error(warnings[0] || 'មិនអាចផ្ញើសារតបទៅ Messenger បានទេ។');
+    }
+
+    const summaryLabel =
+      trimmed ||
+      sentParts
+        .map((p) =>
+          p.type === 'image'
+            ? '[រូបភាព]'
+            : p.type === 'audio'
+              ? '[សំឡេង Voice]'
+              : p.type === 'video'
+                ? '[វីដេអូ]'
+                : '',
+        )
+        .filter(Boolean)
+        .join(' ');
+
     return {
-      id: data.message_id || `reply_${Date.now()}`,
-      createdTime: new Date().toISOString(),
+      id: sentParts[0].id,
+      createdTime,
       senderName: pageName,
-      text: trimmed,
+      text: trimmed || summaryLabel,
+      sentParts,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
+  }
+
+  // Comment replies on Meta Graph API support text/emoji only
+  if (!trimmed) {
+    throw new Error('ការឆ្លើយតប Comment គាំទ្រតែអក្សរ (Text + Emoji) ប៉ុណ្ណោះ។');
+  }
+  if (validAttachments.length > 0) {
+    warnings.push('ការឆ្លើយតប Comment បានផ្ញើតែអក្សរ/Emoji (Meta មិនគាំទ្រផ្ញើសំឡេង/វីដេអូក្នុង Comment ទេ)។');
   }
 
   const commentId = externalId.startsWith('cmt_') ? externalId.slice(4) : externalId;
@@ -1847,11 +2098,14 @@ export async function sendInteractionReply(params: {
     throw new Error(code ? `(#${code}) ${errMsg}` : errMsg);
   }
 
+  const replyId = data.id || `cmt_reply_${Date.now()}`;
   return {
-    id: data.id || `cmt_reply_${Date.now()}`,
-    createdTime: new Date().toISOString(),
+    id: replyId,
+    createdTime,
     senderName: pageName,
     text: trimmed,
+    sentParts: [{ type: 'text', id: replyId }],
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 

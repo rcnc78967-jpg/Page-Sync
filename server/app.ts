@@ -26,6 +26,7 @@ import {
   subscribePageToAppWebhook,
   type DailyPageMetricResult,
   type ManagedFacebookAssetsResult,
+  type ReplyAttachmentInput,
   type SyncedInteractionItem,
   type ThreadDetailResult,
 } from './facebookGraph.ts';
@@ -190,14 +191,20 @@ export function createApiApp() {
   const app = express();
   // Nginx / Vercel terminates TLS upstream and forwards X-Forwarded-Proto: https.
   app.set('trust proxy', 1);
-  app.use(
-    express.json({
-      limit: '256kb',
-      verify: (req, _res, buf) => {
-        (req as Request & { rawBody?: Buffer }).rawBody = buf;
-      },
-    }),
-  );
+  const jsonDefault = express.json({
+    limit: '256kb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  });
+  const jsonReply = express.json({ limit: '2mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/facebook/reply') {
+      jsonReply(req, res, next);
+      return;
+    }
+    jsonDefault(req, res, next);
+  });
   app.use(cookieParser());
 
   // 1. OAuth configuration, webhook readiness & connection status
@@ -1091,6 +1098,7 @@ export function createApiApp() {
       externalId?: unknown;
       recipientId?: unknown;
       message?: unknown;
+      attachments?: unknown;
     };
 
     const fbPageId = typeof body.fbPageId === 'string' ? body.fbPageId.trim() : '';
@@ -1103,12 +1111,25 @@ export function createApiApp() {
     const externalId = typeof body.externalId === 'string' ? body.externalId.trim() : '';
     const recipientId = typeof body.recipientId === 'string' ? body.recipientId.trim() : '';
     const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 3) : [];
+    const attachments: ReplyAttachmentInput[] = [];
+    for (const raw of rawAttachments) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as { type?: unknown; dataUrl?: unknown; url?: unknown; name?: unknown };
+      if (item.type !== 'image' && item.type !== 'audio' && item.type !== 'video') continue;
+      attachments.push({
+        type: item.type,
+        dataUrl: typeof item.dataUrl === 'string' ? item.dataUrl : undefined,
+        url: typeof item.url === 'string' ? item.url : undefined,
+        name: typeof item.name === 'string' ? item.name.slice(0, 120) : undefined,
+      });
+    }
 
     if (
       !NUMERIC_ID_REGEX.test(fbPageId) ||
       !interactionType ||
       !/^[a-zA-Z0-9_-]{1,128}$/.test(externalId) ||
-      !message ||
+      (!message && attachments.length === 0) ||
       message.length > 2000
     ) {
       res.status(400).json({ error: 'សូមពិនិត្យទិន្នន័យ និងសារឆ្លើយតបម្ដងទៀត។' });
@@ -1149,6 +1170,7 @@ export function createApiApp() {
         externalId,
         recipientId,
         message,
+        attachments,
       });
       invalidateLiveCacheForPage(fbPageId);
       broadcastPageUpdateToSse(fbPageId, {

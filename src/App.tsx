@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  Bot3D,
   Briefcase3D,
   Chat3D,
   Clock3D,
@@ -18,6 +19,7 @@ import {
 } from './components/Icons3D';
 import { AutoDailyReportsView } from './components/AutoDailyReportsView';
 import { AutoResponderReportView } from './components/AutoResponderReportView';
+import { ChatBotsView } from './components/ChatBotsView';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import { ConversationDetailModal } from './components/ConversationDetailModal';
 import { DailyReportsView } from './components/DailyReportsView';
@@ -63,7 +65,9 @@ import {
   applySyncedMetricsToFirestore,
   buildMissedSlaAlertId,
   clearAllUserReportsData,
+  createChatBot,
   createPage,
+  deleteChatBot,
   deleteDailyReport,
   deleteDailyReportsBatch,
   deleteMissedSlaAlert,
@@ -72,13 +76,16 @@ import {
   deletePageInteraction,
   deletePageInteractionsBatch,
   seedSampleData,
+  subscribeChatBots,
   subscribeDailyReports,
   subscribeMissedSlaAlerts,
   subscribePageInteractions,
   subscribePages,
   syncMissedSlaAlertsBatch,
+  toggleChatBotActive,
   togglePageActive,
   togglePageAutoSync,
+  updateChatBot,
   updatePage,
   upsertDailyReport,
   type MissedSlaAlertCandidate,
@@ -86,6 +93,7 @@ import {
 import { evaluateResponse } from './lib/responseTime';
 import { clearVoiceCache } from './lib/voiceCache';
 import type {
+  ChatBot,
   DailyReport,
   DailyReportInput,
   FacebookPage,
@@ -99,6 +107,7 @@ type ActiveTab =
   | 'page-summary'
   | 'auto-reports'
   | 'responder-report'
+  | 'chatbots'
   | 'reports'
   | 'interactions'
   | 'pages';
@@ -167,6 +176,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => R
   { id: 'page-summary', label: 'សង្ខេបតាម Page នីមួយៗ', icon: Briefcase3D },
   { id: 'auto-reports', label: 'របាយការណ៍ថ្ងៃថ្មី (ស្វ័យប្រវត្តិ)', icon: Zap3D },
   { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប (ស្វ័យប្រវត្តិ)', icon: Clock3D },
+  { id: 'chatbots', label: 'Chat Bot (សារគំរូ)', icon: Bot3D },
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: Reports3D },
   { id: 'interactions', label: 'ឈ្មោះអ្នក Comment / Chat', icon: Users3D },
   { id: 'pages', label: 'គ្រប់គ្រង Page', icon: Pages3D },
@@ -183,10 +193,12 @@ function WorkspaceShell() {
   const [reports, setReports] = useState<DailyReport[]>([]);
   const [interactions, setInteractions] = useState<PageInteraction[]>([]);
   const [missedAlerts, setMissedAlerts] = useState<MissedSlaAlert[]>([]);
+  const [chatBots, setChatBots] = useState<ChatBot[]>([]);
   const [pagesLoaded, setPagesLoaded] = useState(false);
   const [reportsLoaded, setReportsLoaded] = useState(false);
   const [interactionsLoaded, setInteractionsLoaded] = useState(false);
   const [missedAlertsLoaded, setMissedAlertsLoaded] = useState(false);
+  const [chatBotsLoaded, setChatBotsLoaded] = useState(false);
   const [firestoreError, setFirestoreError] = useState<Error | null>(null);
   const [seeding, setSeeding] = useState(false);
 
@@ -285,6 +297,7 @@ function WorkspaceShell() {
     | { kind: 'interactions-bulk'; interactions: PageInteraction[]; label: string }
     | { kind: 'missed-alert'; alert: MissedSlaAlert }
     | { kind: 'missed-alerts-bulk'; alerts: MissedSlaAlert[]; label: string }
+    | { kind: 'chat-bot'; bot: ChatBot }
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
@@ -299,10 +312,12 @@ function WorkspaceShell() {
       setReports([]);
       setInteractions([]);
       setMissedAlerts([]);
+      setChatBots([]);
       setPagesLoaded(false);
       setReportsLoaded(false);
       setInteractionsLoaded(false);
       setMissedAlertsLoaded(false);
+      setChatBotsLoaded(false);
       setLastLiveSyncAt(null);
       lastLiveSyncMsRef.current = 0;
       deletedInteractionIdsRef.current = new Set();
@@ -356,11 +371,21 @@ function WorkspaceShell() {
       (err) => setFirestoreError(err),
     );
 
+    const unsubChatBots = subscribeChatBots(
+      uid,
+      (nextBots) => {
+        setChatBots(nextBots);
+        setChatBotsLoaded(true);
+      },
+      (err) => setFirestoreError(err),
+    );
+
     return () => {
       unsubPages();
       unsubReports();
       unsubInteractions();
       unsubMissedAlerts();
+      unsubChatBots();
     };
   }, [authReady, uid]);
 
@@ -1111,6 +1136,8 @@ function WorkspaceShell() {
         }
         saveDismissedAlertIds(uid, dismissedMissedAlertIdsRef.current);
         await deleteMissedSlaAlertsBatch(deleteTarget.alerts.map((a) => a.id));
+      } else if (deleteTarget.kind === 'chat-bot') {
+        await deleteChatBot(deleteTarget.bot.id);
       } else {
         await deletePageAndReports(uid, deleteTarget.page.id);
       }
@@ -1740,6 +1767,24 @@ function WorkspaceShell() {
             />
           )}
 
+          {activeTab === 'chatbots' && uid && (
+            <ChatBotsView
+              pages={pages}
+              chatBots={chatBots}
+              loading={!chatBotsLoaded}
+              onCreateBot={async (input) => {
+                await createChatBot(uid, input);
+              }}
+              onUpdateBot={async (botId, input) => {
+                await updateChatBot(botId, input);
+              }}
+              onToggleBotActive={async (bot) => {
+                await toggleChatBotActive(bot.id, !bot.isActive);
+              }}
+              onRequestDeleteBot={(bot) => setDeleteTarget({ kind: 'chat-bot', bot })}
+            />
+          )}
+
           {activeTab === 'pages' && (
             <PagesView
               pages={pages}
@@ -1829,8 +1874,10 @@ function WorkspaceShell() {
             : undefined
         }
         allInteractions={interactions}
+        chatBots={chatBots}
         fbConnected={Boolean(fbStatus?.connected)}
         liveSyncEnabled={liveSyncEnabled}
+        onNavigateChatBots={() => setActiveTab('chatbots')}
         onClose={() => setConversationDetailItem(null)}
       />
 
@@ -1855,7 +1902,9 @@ function WorkspaceShell() {
                     ? `លុបកំណត់ត្រាយឺតរបស់ «${deleteTarget.alert.actorName}»?`
                     : deleteTarget?.kind === 'missed-alerts-bulk'
                       ? `សម្អាតអាល់ប៊ុមកំណត់ត្រា (${deleteTarget.alerts.length})?`
-                      : 'លុបរបាយការណ៍ប្រចាំថ្ងៃ?'
+                      : deleteTarget?.kind === 'chat-bot'
+                        ? `លុប Chat Bot «${deleteTarget.bot.title}»?`
+                        : 'លុបរបាយការណ៍ប្រចាំថ្ងៃ?'
         }
         description={
           deleteTarget?.kind === 'page'
@@ -1870,9 +1919,11 @@ function WorkspaceShell() {
                     ? `តើអ្នកប្រាកដជាចង់លុបកំណត់ត្រាមិន Reply / យឺត (≥ ១៥ នាទី) របស់ «${deleteTarget.alert.actorName}» ចេញពីអាល់ប៊ុមមែនទេ?`
                     : deleteTarget?.kind === 'missed-alerts-bulk'
                       ? `តើអ្នកប្រាកដជាចង់សម្អាតកំណត់ត្រាទាំង ${deleteTarget.alerts.length} ករណីសម្រាប់ «${deleteTarget.label}» ចេញពីអាល់ប៊ុមមែនទេ?`
-                      : deleteTarget?.kind === 'report'
-                        ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍របស់ «${deleteTarget.report.pageName}» សម្រាប់ថ្ងៃ ${deleteTarget.report.date} មែនទេ?`
-                        : ''
+                      : deleteTarget?.kind === 'chat-bot'
+                        ? `តើអ្នកប្រាកដជាចង់លុប Chat Bot «${deleteTarget.bot.title}» មែនទេ? សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។`
+                        : deleteTarget?.kind === 'report'
+                          ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍របស់ «${deleteTarget.report.pageName}» សម្រាប់ថ្ងៃ ${deleteTarget.report.date} មែនទេ?`
+                          : ''
         }
         deleting={deleting}
         onCancel={() => setDeleteTarget(null)}

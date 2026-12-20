@@ -206,11 +206,27 @@ export interface ThreadDetailResult {
   canReply: boolean;
 }
 
+export interface ReplyAttachmentInput {
+  type: 'image' | 'audio' | 'video';
+  dataUrl?: string;
+  url?: string;
+  name?: string;
+}
+
+export interface ReplySentPart {
+  type: 'text' | 'image' | 'audio' | 'video';
+  id: string;
+  url?: string;
+  name?: string;
+}
+
 export interface SendReplyResult {
   id: string;
   createdTime: string;
   senderName: string;
   text: string;
+  sentParts?: ReplySentPart[];
+  warnings?: string[];
 }
 
 export async function fetchFacebookThread(params: {
@@ -245,7 +261,8 @@ export async function sendFacebookReply(params: {
   interactionType: 'chat' | 'comment';
   externalId: string;
   recipientId?: string;
-  message: string;
+  message?: string;
+  attachments?: ReplyAttachmentInput[];
 }): Promise<SendReplyResult> {
   const resp = await fetch('/api/facebook/reply', {
     method: 'POST',

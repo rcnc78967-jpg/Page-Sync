@@ -478,6 +478,141 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ChatBot": {
+      "title": "ChatBot",
+      "description": "Reusable quick-reply Chat Bot template containing text, emoji, image, voice audio, and/or video URL for instant replies.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this Chat Bot template."
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Optional FacebookPage document ID; empty string applies to all pages."
+        },
+        "pageName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional display label for the scoped Facebook Page."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Short button label for the Chat Bot."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Category tag for grouping quick replies."
+        },
+        "emoji": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16,
+          "description": "Optional emoji badge shown on the Bot button."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1500,
+          "description": "Reply text message including emojis."
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 450000,
+          "description": "Optional compressed image data URL."
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "description": "Optional HTTPS image URL."
+        },
+        "audioDataUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 450000,
+          "description": "Optional short voice/audio clip data URL."
+        },
+        "audioUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "description": "Optional HTTPS voice/audio URL."
+        },
+        "audioName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional display filename for the audio clip."
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "description": "Optional HTTPS video URL."
+        },
+        "videoName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional display label for the video."
+        },
+        "sortOrder": {
+          "type": "integer",
+          "description": "Display sort order (0 to 100000)."
+        },
+        "steps": {
+          "type": "array",
+          "description": "Ordered sequence of human-like chat steps (max 15) with delaySeconds between messages.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "type": { "type": "string", "enum": ["text", "image", "audio", "video"] },
+              "delaySeconds": { "type": "integer" },
+              "text": { "type": "string" },
+              "dataUrl": { "type": "string" },
+              "url": { "type": "string" },
+              "name": { "type": "string" }
+            }
+          }
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether this Chat Bot appears in the quick-reply bar."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "sortOrder",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -504,6 +639,12 @@
         "$ref": "#/entities/MissedSlaAlert"
       },
       "description": "Stores permanent overdue >=15-minute un-replied or late-reply incidents for the dedicated alert album."
+    },
+    "/chatBots/{botId}": {
+      "schema": {
+        "$ref": "#/entities/ChatBot"
+      },
+      "description": "Stores reusable Chat Bot quick-reply templates with text, emoji, image, audio, and video URLs."
     }
   }
 }

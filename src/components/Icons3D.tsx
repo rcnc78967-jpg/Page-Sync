@@ -923,3 +923,41 @@ export function Google3D({ className = 'w-5 h-5' }: Icon3DProps) {
     </BaseTile3D>
   );
 }
+
+export function Bot3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="purple" className={className}>
+      {({ fgId, accentId }) => (
+        <>
+          <rect x="20" y="9" width="2" height="5" rx="1" fill={`url(#${accentId})`} />
+          <circle cx="21" cy="8.5" r="2" fill={`url(#${fgId})`} />
+          <rect x="11" y="13.5" width="20" height="14.5" rx="5" fill={`url(#${fgId})`} />
+          <circle cx="17" cy="20.5" r="2" fill="#6D28D9" />
+          <circle cx="25" cy="20.5" r="2" fill="#6D28D9" />
+          <rect x="17.5" y="24" width="7" height="1.8" rx="0.9" fill="#6D28D9" />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}
+
+export function Smile3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="amber" className={className}>
+      {({ fgId }) => (
+        <>
+          <circle cx="21" cy="20.5" r="9.5" fill={`url(#${fgId})`} />
+          <circle cx="17.8" cy="18.6" r="1.4" fill="#92400E" />
+          <circle cx="24.2" cy="18.6" r="1.4" fill="#92400E" />
+          <path
+            d="M16.8 22.8C18 24.7 19.4 25.5 21 25.5C22.6 25.5 24 24.7 25.2 22.8"
+            stroke="#92400E"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}
+

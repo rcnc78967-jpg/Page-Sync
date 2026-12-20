@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert3D,
+  Bot3D,
   Chat3D,
   Check3D,
   Clock3D,
@@ -10,6 +11,7 @@ import {
   File3D,
   Image3D,
   Send3D,
+  Smile3D,
   Sync3D,
   UserCheck3D,
   UserRound3D,
@@ -22,6 +24,14 @@ import {
   type ThreadDetailResult,
   type ThreadMessage,
 } from '../lib/facebookApi';
+import {
+  QUICK_EMOJIS,
+  formatDelayKhmer,
+  getBotSteps,
+  getTotalSequenceDelaySeconds,
+  stepToReplyPayload,
+  stepTypeLabel,
+} from '../lib/botMedia';
 import { buildVoiceCacheKey } from '../lib/voiceCache';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 import { recordInteractionReply } from '../lib/reportService';
@@ -31,15 +41,28 @@ import {
   formatExactDateTime,
   type ResponseTier,
 } from '../lib/responseTime';
-import type { FacebookPage, PageInteraction } from '../types/report';
+import type { ChatBot, FacebookPage, PageInteraction } from '../types/report';
 
 interface ConversationDetailModalProps {
   interaction: PageInteraction | null;
   page?: FacebookPage;
   allInteractions: PageInteraction[];
+  chatBots?: ChatBot[];
   fbConnected: boolean;
   liveSyncEnabled?: boolean;
+  onNavigateChatBots?: () => void;
   onClose: () => void;
+}
+
+interface ActiveBotRun {
+  botId: string;
+  botTitle: string;
+  stepIndex: number;
+  totalSteps: number;
+  stepLabel: string;
+  remainingSec: number;
+  sending: boolean;
+  sentCount: number;
 }
 
 function cleanPersonName(val: string | undefined, fallback: string): string {
@@ -245,8 +268,10 @@ export function ConversationDetailModal({
   interaction,
   page,
   allInteractions,
+  chatBots = [],
   fbConnected,
   liveSyncEnabled = true,
+  onNavigateChatBots,
   onClose,
 }: ConversationDetailModalProps) {
   const [thread, setThread] = useState<ThreadDetailResult | null>(null);
@@ -255,11 +280,49 @@ export function ConversationDetailModal({
   const [optimisticReplies, setOptimisticReplies] = useState<ThreadMessage[]>([]);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [sendingBotId, setSendingBotId] = useState<string | null>(null);
+  const [activeBotRun, setActiveBotRun] = useState<ActiveBotRun | null>(null);
   const [replyError, setReplyError] = useState<string | null>(null);
   const [replySuccess, setReplySuccess] = useState<string | null>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [showBotStrip, setShowBotStrip] = useState(true);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const botRunCancelRef = useRef(false);
+  const botSkipDelayRef = useRef<(() => void) | null>(null);
+  const botDelayTimerRef = useRef<number | null>(null);
+
+  const abortActiveBotRun = useCallback(() => {
+    botRunCancelRef.current = true;
+    if (botDelayTimerRef.current !== null) {
+      window.clearInterval(botDelayTimerRef.current);
+      botDelayTimerRef.current = null;
+    }
+    if (botSkipDelayRef.current) {
+      const resolver = botSkipDelayRef.current;
+      botSkipDelayRef.current = null;
+      resolver();
+    }
+  }, []);
+
+  const skipCurrentBotDelay = useCallback(() => {
+    if (botDelayTimerRef.current !== null) {
+      window.clearInterval(botDelayTimerRef.current);
+      botDelayTimerRef.current = null;
+    }
+    if (botSkipDelayRef.current) {
+      const resolver = botSkipDelayRef.current;
+      botSkipDelayRef.current = null;
+      resolver();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      abortActiveBotRun();
+    };
+  }, [abortActiveBotRun]);
 
   const interactionId = interaction?.id ?? '';
   const fbPageId = page?.fbPageId || interaction?.fbPageId || '';
@@ -310,6 +373,8 @@ export function ConversationDetailModal({
   );
 
   useEffect(() => {
+    abortActiveBotRun();
+    setActiveBotRun(null);
     setThread(null);
     setThreadError(null);
     setOptimisticReplies([]);
@@ -317,6 +382,9 @@ export function ConversationDetailModal({
     setReplyError(null);
     setReplySuccess(null);
     setPreviewImageUrl(null);
+    setShowEmojiPicker(false);
+    setSendingBotId(null);
+    setSendingReply(false);
     if (interaction) {
       void loadThread(false);
     }
@@ -397,11 +465,14 @@ export function ConversationDetailModal({
     const extras = optimisticReplies.filter(
       (r) =>
         !existingIds.has(r.id) &&
-        !base.some(
-          (b) =>
-            b.senderRole === 'responder' &&
-            b.text === r.text &&
-            Math.abs(Date.parse(b.createdTime) - Date.parse(r.createdTime)) < 15000,
+        !(
+          r.text.trim().length > 0 &&
+          base.some(
+            (b) =>
+              b.senderRole === 'responder' &&
+              b.text === r.text &&
+              Math.abs(Date.parse(b.createdTime) - Date.parse(r.createdTime)) < 15000,
+          )
         ),
     );
     return [...base, ...extras];
@@ -515,6 +586,206 @@ export function ConversationDetailModal({
     } finally {
       setSendingReply(false);
     }
+  };
+
+  const availableBots = chatBots.filter(
+    (bot) => bot.isActive && (!bot.pageId || bot.pageId === interaction.pageId),
+  );
+
+  const waitWithCountdown = (seconds: number, onTick: (remaining: number) => void): Promise<boolean> => {
+    return new Promise((resolve) => {
+      let remaining = Math.max(0, Math.round(seconds));
+      if (remaining === 0 || botRunCancelRef.current) {
+        resolve(!botRunCancelRef.current);
+        return;
+      }
+
+      onTick(remaining);
+
+      const finish = () => {
+        if (botDelayTimerRef.current !== null) {
+          window.clearInterval(botDelayTimerRef.current);
+          botDelayTimerRef.current = null;
+        }
+        botSkipDelayRef.current = null;
+        resolve(!botRunCancelRef.current);
+      };
+
+      botSkipDelayRef.current = finish;
+      botDelayTimerRef.current = window.setInterval(() => {
+        if (botRunCancelRef.current) {
+          finish();
+          return;
+        }
+        remaining -= 1;
+        if (remaining <= 0) {
+          finish();
+        } else {
+          onTick(remaining);
+        }
+      }, 1000);
+    });
+  };
+
+  const handleSendBot = async (bot: ChatBot) => {
+    if (sendingReply || activeBotRun || !canReply) return;
+    const isComment = interaction.interactionType === 'comment';
+    const allSteps = getBotSteps(bot);
+    const runnableSteps = isComment ? allSteps.filter((s) => s.type === 'text') : allSteps;
+    const skippedMediaCount = allSteps.length - runnableSteps.length;
+
+    if (runnableSteps.length === 0) {
+      setReplyError(
+        isComment
+          ? `Bot «${bot.title}» មិនមានជំហានអក្សរ/Emoji សម្រាប់ឆ្លើយតប Comment ទេ (Comment មិនគាំទ្ររូបភាព/សំឡេង/វីដេអូ)។`
+          : `Bot «${bot.title}» មិនទាន់មានខ្លឹមសារសម្រាប់ផ្ញើទេ។`,
+      );
+      return;
+    }
+
+    botRunCancelRef.current = false;
+    setSendingReply(true);
+    setSendingBotId(bot.id);
+    setReplyError(null);
+    setReplySuccess(null);
+    setShowEmojiPicker(false);
+
+    let sentCount = 0;
+    const warnings: string[] = [];
+    let stoppedByError = '';
+
+    try {
+      for (let i = 0; i < runnableSteps.length; i++) {
+        if (botRunCancelRef.current) break;
+
+        const step = runnableSteps[i];
+        const delaySec = Math.max(0, Math.round(step.delaySeconds || 0));
+        const label = stepTypeLabel(step.type);
+
+        setActiveBotRun({
+          botId: bot.id,
+          botTitle: bot.title,
+          stepIndex: i,
+          totalSteps: runnableSteps.length,
+          stepLabel: label,
+          remainingSec: delaySec,
+          sending: false,
+          sentCount,
+        });
+
+        if (delaySec > 0) {
+          const proceed = await waitWithCountdown(delaySec, (rem) => {
+            if (!botRunCancelRef.current) {
+              setActiveBotRun((cur) => (cur ? { ...cur, remainingSec: rem } : cur));
+            }
+          });
+          if (!proceed || botRunCancelRef.current) break;
+        }
+
+        if (botRunCancelRef.current) break;
+
+        setActiveBotRun({
+          botId: bot.id,
+          botTitle: bot.title,
+          stepIndex: i,
+          totalSteps: runnableSteps.length,
+          stepLabel: label,
+          remainingSec: 0,
+          sending: true,
+          sentCount,
+        });
+
+        const payload = stepToReplyPayload(step);
+        const sent = await sendFacebookReply({
+          fbPageId,
+          interactionType: interaction.interactionType,
+          externalId: interaction.externalId,
+          recipientId: resolvedRecipientId || undefined,
+          message: payload.message,
+          attachments: payload.attachments,
+        });
+
+        const optimisticAtts: ThreadAttachment[] = (sent.sentParts || [])
+          .filter((p) => p.type !== 'text' && p.url)
+          .map((p) => ({
+            type: p.type === 'image' ? 'image' : p.type === 'audio' ? 'audio' : 'video',
+            url: p.url || '',
+            name: p.name,
+          }));
+
+        const newMsg: ThreadMessage = {
+          id: sent.id,
+          senderRole: 'responder',
+          senderId: fbPageId,
+          senderName: cleanPersonName(sent.senderName, displayPageName),
+          text: sent.text,
+          createdTime: sent.createdTime,
+          attachments: optimisticAtts,
+        };
+        setOptimisticReplies((prev) => [...prev, newMsg]);
+
+        sentCount += 1;
+        if (sent.warnings && sent.warnings.length > 0) {
+          warnings.push(...sent.warnings);
+        }
+
+        // Record responder SLA timing on the very first sent step
+        if (sentCount === 1) {
+          try {
+            await recordInteractionReply(interaction.id, {
+              text: sent.text || `[${label}]`,
+              createdTime: sent.createdTime,
+              responderName: cleanPersonName(sent.senderName, displayPageName),
+              responderId: fbPageId,
+              preserveExistingRepliedAt: interaction.repliedAt || undefined,
+            });
+          } catch (persistErr) {
+            console.error('Failed to sync bot reply to Firestore:', persistErr);
+          }
+        }
+      }
+    } catch (err) {
+      stoppedByError = err instanceof Error ? err.message : `មិនអាចផ្ញើ Bot «${bot.title}» បានទេ។`;
+    } finally {
+      if (botDelayTimerRef.current !== null) {
+        window.clearInterval(botDelayTimerRef.current);
+        botDelayTimerRef.current = null;
+      }
+      botSkipDelayRef.current = null;
+      setActiveBotRun(null);
+      setSendingReply(false);
+      setSendingBotId(null);
+    }
+
+    if (stoppedByError) {
+      setReplyError(
+        sentCount > 0
+          ? `${stoppedByError} (ផ្ញើបាន ${sentCount}/${runnableSteps.length} ជំហាន)`
+          : stoppedByError,
+      );
+      return;
+    }
+
+    if (botRunCancelRef.current) {
+      setReplySuccess(
+        `បានបញ្ឈប់ Bot «${bot.title}» (ផ្ញើបាន ${sentCount}/${runnableSteps.length} ជំហាន)`,
+      );
+      return;
+    }
+
+    const notes: string[] = [];
+    if (skippedMediaCount > 0) {
+      notes.push(`រំលង ${skippedMediaCount} ជំហានរូប/សំឡេង/វីដេអូ ព្រោះ Comment គាំទ្រតែអក្សរ`);
+    }
+    if (warnings.length > 0) {
+      notes.push(...warnings);
+    }
+
+    const doneLabel =
+      runnableSteps.length > 1
+        ? `បានផ្ញើ Bot «${bot.title}» ទាំង ${sentCount} ជំហានជោគជ័យ`
+        : `បានផ្ញើ Bot «${bot.title}» ទៅ Facebook ជោគជ័យ`;
+    setReplySuccess(notes.length > 0 ? `${doneLabel} (កំណត់ចំណាំ: ${notes.join(' · ')})` : doneLabel);
   };
 
   return (
@@ -839,33 +1110,223 @@ export function ConversationDetailModal({
           )}
 
           {canReply ? (
-            <div className="flex items-end gap-2.5">
-              <textarea
-                rows={2}
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSendReply();
+            <div className="space-y-2">
+              {/* Live Sequential Bot Progress Banner */}
+              {activeBotRun && (
+                <div className="rounded-xl border border-purple-200 bg-purple-50/90 px-3 py-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Bot3D className="w-5 h-5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-purple-900 truncate">
+                          កំពុងដំណើរការ Bot «{activeBotRun.botTitle}» — ជំហាន {activeBotRun.stepIndex + 1}/{activeBotRun.totalSteps} ({activeBotRun.stepLabel})
+                        </div>
+                        <div className="text-[11px] text-purple-700">
+                          {activeBotRun.sending
+                            ? `កំពុងផ្ញើជំហានទី ${activeBotRun.stepIndex + 1} ទៅ Facebook...`
+                            : activeBotRun.remainingSec > 0
+                              ? `រង់ចាំ ${formatDelayKhmer(activeBotRun.remainingSec)} រួចផ្ញើជំហានទី ${activeBotRun.stepIndex + 1}...`
+                              : `កំពុងរៀបចំផ្ញើជំហានទី ${activeBotRun.stepIndex + 1}...`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!activeBotRun.sending && activeBotRun.remainingSec > 0 && (
+                        <button
+                          type="button"
+                          onClick={skipCurrentBotDelay}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-white bg-purple-600 hover:bg-purple-700 rounded-lg transition-colors"
+                        >
+                          ផ្ញើឥឡូវ
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={abortActiveBotRun}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors"
+                      >
+                        បញ្ឈប់
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-full rounded-full bg-purple-200/70 overflow-hidden">
+                      <div
+                        className="h-full bg-purple-600 transition-all duration-300"
+                        style={{
+                          width: `${Math.round(
+                            ((activeBotRun.sentCount + (activeBotRun.sending ? 0.5 : 0)) /
+                              Math.max(1, activeBotRun.totalSteps)) *
+                              100,
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="text-[10px] text-purple-700/80">
+                      សូមរក្សាផ្ទាំងការសន្ទនានេះឱ្យនៅបើករហូតដល់ Bot ផ្ញើសារចប់។
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quick-Reply Chat Bot Bar */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowBotStrip((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-blue-700"
+                  >
+                    <Bot3D className="w-4 h-4" />
+                    <span>Chat Bot ឆ្លើយរហ័ស ({availableBots.length})</span>
+                  </button>
+                  {onNavigateChatBots && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onNavigateChatBots();
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline"
+                    >
+                      + គ្រប់គ្រង Bot
+                    </button>
+                  )}
+                </div>
+
+                {showBotStrip && (
+                  availableBots.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      មិនទាន់មាន Chat Bot សម្រាប់ Page នេះទេ — ចុច “+ គ្រប់គ្រង Bot” ដើម្បីរៀបចំ Text, Emoji, រូបភាព, សំឡេង និងវីដេអូ។
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                      {availableBots.map((bot) => {
+                        const steps = getBotSteps(bot);
+                        const totalWait = getTotalSequenceDelaySeconds(steps);
+                        const joinedText = steps
+                          .filter((s) => s.type === 'text' && s.text.trim())
+                          .map((s) => s.text.trim())
+                          .join('\n');
+                        const hasImg = steps.some((s) => s.type === 'image');
+                        const hasAudio = steps.some((s) => s.type === 'audio');
+                        const hasVideo = steps.some((s) => s.type === 'video');
+                        const isSendingThis = sendingBotId === bot.id;
+
+                        return (
+                          <div
+                            key={bot.id}
+                            className="inline-flex items-center rounded-lg border border-purple-200 bg-white overflow-hidden shadow-xs"
+                          >
+                            <button
+                              type="button"
+                              disabled={sendingReply || Boolean(activeBotRun)}
+                              onClick={() => void handleSendBot(bot)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-purple-50 disabled:opacity-50 transition-colors"
+                              title={
+                                steps.length > 1
+                                  ? `ចុចដើម្បីឱ្យ Bot ផ្ញើទាំង ${steps.length} ជំហានបន្តបន្ទាប់ (រយៈពេល ~${formatDelayKhmer(totalWait)})`
+                                  : 'ចុចដើម្បីផ្ញើ Bot នេះភ្លាមៗ'
+                              }
+                            >
+                              <span>{bot.emoji || '🤖'}</span>
+                              <span className="max-w-[140px] truncate">
+                                {isSendingThis ? 'កំពុងផ្ញើ...' : bot.title}
+                              </span>
+                              {steps.length > 1 ? (
+                                <span className="text-[10px] text-purple-700 font-semibold whitespace-nowrap">
+                                  {steps.length} ជំហាន{totalWait > 0 ? ` · ${formatDelayKhmer(totalWait)}` : ''}
+                                </span>
+                              ) : (hasImg || hasAudio || hasVideo) ? (
+                                <span className="text-[10px] text-purple-700 font-semibold">
+                                  {[
+                                    hasImg ? 'រូប' : '',
+                                    hasAudio ? 'សំឡេង' : '',
+                                    hasVideo ? 'វីដេអូ' : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join('+')}
+                                </span>
+                              ) : null}
+                            </button>
+                            {joinedText && (
+                              <button
+                                type="button"
+                                disabled={sendingReply || Boolean(activeBotRun)}
+                                onClick={() =>
+                                  setReplyText((prev) =>
+                                    prev ? `${prev}\n${joinedText}` : joinedText,
+                                  )
+                                }
+                                className="px-1.5 py-1 text-[10px] font-medium text-slate-500 border-l border-purple-100 hover:bg-slate-100 disabled:opacity-50"
+                                title="បញ្ចូលអត្ថបទក្នុងប្រអប់សិន"
+                              >
+                                កែ
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+              </div>
+
+              {showEmojiPicker && (
+                <div className="p-2 bg-amber-50/70 border border-amber-200 rounded-xl flex flex-wrap gap-1">
+                  {QUICK_EMOJIS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => setReplyText((prev) => `${prev}${em}`)}
+                      className="w-7 h-7 text-base rounded-lg hover:bg-white transition-colors"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEmojiPicker((v) => !v)}
+                  disabled={sendingReply}
+                  className="p-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 shrink-0 disabled:opacity-50"
+                  title="បញ្ចូល Emoji"
+                  aria-label="បញ្ចូល Emoji"
+                >
+                  <Smile3D className="w-4 h-4" />
+                </button>
+                <textarea
+                  rows={2}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendReply();
+                    }
+                  }}
+                  placeholder={
+                    interaction.interactionType === 'chat'
+                      ? `វាយសារតបទៅ ${customerRealName} ក្នុង Messenger... (ចុច Enter ដើម្បីផ្ញើ)`
+                      : `វាយសារឆ្លើយតប Comment របស់ ${customerRealName}... (ចុច Enter ដើម្បីផ្ញើ)`
                   }
-                }}
-                placeholder={
-                  interaction.interactionType === 'chat'
-                    ? `វាយសារតបទៅ ${customerRealName} ក្នុង Messenger... (ចុច Enter ដើម្បីផ្ញើ)`
-                    : `វាយសារឆ្លើយតប Comment របស់ ${customerRealName}... (ចុច Enter ដើម្បីផ្ញើ)`
-                }
-                disabled={sendingReply}
-                className="flex-1 resize-none px-3.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-60"
-              />
-              <button
-                type="submit"
-                disabled={sendingReply || !replyText.trim()}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <Send3D className="w-4 h-4" />
-                <span>{sendingReply ? 'កំពុងផ្ញើ...' : 'ផ្ញើសារតប'}</span>
-              </button>
+                  disabled={sendingReply}
+                  className="flex-1 resize-none px-3.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={sendingReply || !replyText.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-medium text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <Send3D className="w-4 h-4" />
+                  <span>{sendingReply ? 'កំពុងផ្ញើ...' : 'ផ្ញើសារតប'}</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="flex items-center justify-between gap-3 text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">

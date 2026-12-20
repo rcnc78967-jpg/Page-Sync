@@ -1,0 +1,1433 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Alert3D,
+  Bot3D,
+  Check3D,
+  Clock3D,
+  Close3D,
+  Edit3D,
+  Image3D,
+  Link3D,
+  Mic3D,
+  Plus3D,
+  Search3D,
+  Smile3D,
+  Trash3D,
+  Video3D,
+  Volume3D,
+} from './Icons3D';
+import {
+  BOT_CATEGORIES,
+  BOT_ICON_EMOJIS,
+  QUICK_EMOJIS,
+  STEP_DELAY_PRESETS,
+  compressImageToDataUrl,
+  createEmptyBotStep,
+  estimateStepsBytes,
+  formatBytesKb,
+  formatDelayKhmer,
+  getBotSteps,
+  getTotalSequenceDelaySeconds,
+  isValidHttpsUrl,
+  readAudioFileToDataUrl,
+  stepTypeLabel,
+} from '../lib/botMedia';
+import {
+  SCHEMA_LIMITS,
+  type ChatBot,
+  type ChatBotInput,
+  type ChatBotStep,
+  type ChatBotStepType,
+  type FacebookPage,
+} from '../types/report';
+
+interface ChatBotsViewProps {
+  pages: FacebookPage[];
+  chatBots: ChatBot[];
+  loading: boolean;
+  onCreateBot: (input: ChatBotInput) => Promise<void>;
+  onUpdateBot: (botId: string, input: ChatBotInput) => Promise<void>;
+  onToggleBotActive: (bot: ChatBot) => Promise<void>;
+  onRequestDeleteBot: (bot: ChatBot) => void;
+}
+
+interface BotFormState {
+  pageId: string;
+  title: string;
+  category: string;
+  emoji: string;
+  steps: ChatBotStep[];
+  sortOrder: number;
+  isActive: boolean;
+}
+
+function emptyForm(sortOrder: number): BotFormState {
+  return {
+    pageId: '',
+    title: '',
+    category: 'ស្វាគមន៍',
+    emoji: '🤖',
+    steps: [createEmptyBotStep('text', 0)],
+    sortOrder,
+    isActive: true,
+  };
+}
+
+function botToForm(bot: ChatBot): BotFormState {
+  const existingSteps = getBotSteps(bot);
+  return {
+    pageId: bot.pageId || '',
+    title: bot.title,
+    category: bot.category || 'ទូទៅ',
+    emoji: bot.emoji || '🤖',
+    steps:
+      existingSteps.length > 0
+        ? existingSteps.map((s) => ({ ...s }))
+        : [createEmptyBotStep('text', 0)],
+    sortOrder: bot.sortOrder ?? 0,
+    isActive: bot.isActive,
+  };
+}
+
+function stepBadgeClasses(type: ChatBotStepType): string {
+  if (type === 'image') return 'bg-sky-50 text-sky-700 border-sky-200';
+  if (type === 'audio') return 'bg-rose-50 text-rose-700 border-rose-200';
+  if (type === 'video') return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+  return 'bg-purple-50 text-purple-700 border-purple-200';
+}
+
+function stepHasContent(step: ChatBotStep): boolean {
+  if (step.type === 'text') return Boolean((step.text || '').trim());
+  if (step.type === 'video') return Boolean((step.url || '').trim());
+  return Boolean((step.dataUrl || '').trim() || (step.url || '').trim());
+}
+
+export function ChatBotsView({
+  pages,
+  chatBots,
+  loading,
+  onCreateBot,
+  onUpdateBot,
+  onToggleBotActive,
+  onRequestDeleteBot,
+}: ChatBotsViewProps) {
+  const [pageFilter, setPageFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingBot, setEditingBot] = useState<ChatBot | null>(null);
+  const [form, setForm] = useState<BotFormState>(() => emptyForm(0));
+  const [delayUnits, setDelayUnits] = useState<Record<string, 'sec' | 'min'>>({});
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [activeEmojiStepId, setActiveEmojiStepId] = useState<string | null>(null);
+  const [processingStepId, setProcessingStepId] = useState<string | null>(null);
+
+  // Built-in Microphone voice recorder scoped to one step at a time
+  const [recordingStepId, setRecordingStepId] = useState<string | null>(null);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordingTargetRef = useRef<string | null>(null);
+
+  const stopStream = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    recorderRef.current = null;
+    recordingTargetRef.current = null;
+    setRecordingStepId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopStream();
+    };
+  }, []);
+
+  const filteredBots = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return chatBots.filter((bot) => {
+      if (pageFilter === 'global' && bot.pageId !== '') return false;
+      if (pageFilter !== 'all' && pageFilter !== 'global' && bot.pageId !== pageFilter) return false;
+      if (categoryFilter !== 'all' && (bot.category || 'ទូទៅ') !== categoryFilter) return false;
+      if (q) {
+        const steps = getBotSteps(bot);
+        const stepHay = steps.map((s) => `${s.text} ${s.name}`).join(' ');
+        const hay =
+          `${bot.title} ${bot.category} ${bot.text} ${bot.pageName} ${bot.audioName} ${bot.videoName} ${stepHay}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [chatBots, pageFilter, categoryFilter, searchQuery]);
+
+  const totalApproxBytes = useMemo(() => estimateStepsBytes(form.steps), [form.steps]);
+  const totalDelaySeconds = useMemo(
+    () => getTotalSequenceDelaySeconds(form.steps),
+    [form.steps],
+  );
+
+  const usagePercent = Math.min(
+    100,
+    Math.round((totalApproxBytes / SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX) * 100),
+  );
+
+  const initDelayUnits = (steps: ChatBotStep[]) => {
+    const map: Record<string, 'sec' | 'min'> = {};
+    for (const s of steps) {
+      map[s.id] = s.delaySeconds >= 60 && s.delaySeconds % 60 === 0 ? 'min' : 'sec';
+    }
+    return map;
+  };
+
+  const openCreateModal = () => {
+    stopStream();
+    const next = emptyForm(chatBots.length);
+    setEditingBot(null);
+    setForm(next);
+    setDelayUnits(initDelayUnits(next.steps));
+    setFormError(null);
+    setActiveEmojiStepId(null);
+    setModalOpen(true);
+  };
+
+  const openEditModal = (bot: ChatBot) => {
+    stopStream();
+    const next = botToForm(bot);
+    setEditingBot(bot);
+    setForm(next);
+    setDelayUnits(initDelayUnits(next.steps));
+    setFormError(null);
+    setActiveEmojiStepId(null);
+    setModalOpen(true);
+  };
+
+  const closeModal = () => {
+    stopStream();
+    setModalOpen(false);
+    setEditingBot(null);
+    setFormError(null);
+    setActiveEmojiStepId(null);
+  };
+
+  const updateStep = (stepId: string, updater: (step: ChatBotStep) => ChatBotStep) => {
+    setForm((prev) => ({
+      ...prev,
+      steps: prev.steps.map((s) => (s.id === stepId ? updater(s) : s)),
+    }));
+  };
+
+  const addStep = (type: ChatBotStepType) => {
+    if (form.steps.length >= SCHEMA_LIMITS.BOT_MAX_STEPS) {
+      setFormError(`អាចបន្ថែមបានអតិបរមា ${SCHEMA_LIMITS.BOT_MAX_STEPS} ជំហានប៉ុណ្ណោះក្នុង Bot មួយ។`);
+      return;
+    }
+    setFormError(null);
+    const defaultDelay = form.steps.length === 0 ? 0 : 5;
+    const newStep = createEmptyBotStep(type, defaultDelay);
+    setForm((prev) => ({ ...prev, steps: [...prev.steps, newStep] }));
+    setDelayUnits((prev) => ({ ...prev, [newStep.id]: 'sec' }));
+  };
+
+  const removeStep = (stepId: string) => {
+    if (recordingStepId === stepId) stopStream();
+    if (activeEmojiStepId === stepId) setActiveEmojiStepId(null);
+    setForm((prev) => {
+      if (prev.steps.length <= 1) return prev;
+      return { ...prev, steps: prev.steps.filter((s) => s.id !== stepId) };
+    });
+  };
+
+  const moveStep = (index: number, direction: -1 | 1) => {
+    setForm((prev) => {
+      const target = index + direction;
+      if (target < 0 || target >= prev.steps.length) return prev;
+      const copy = [...prev.steps];
+      const [moved] = copy.splice(index, 1);
+      copy.splice(target, 0, moved);
+      return { ...prev, steps: copy };
+    });
+  };
+
+  const duplicateStep = (index: number) => {
+    if (form.steps.length >= SCHEMA_LIMITS.BOT_MAX_STEPS) {
+      setFormError(`អាចបន្ថែមបានអតិបរមា ${SCHEMA_LIMITS.BOT_MAX_STEPS} ជំហានប៉ុណ្ណោះក្នុង Bot មួយ។`);
+      return;
+    }
+    setFormError(null);
+    const src = form.steps[index];
+    const cloned: ChatBotStep = {
+      ...src,
+      id: `step_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    };
+    setForm((prev) => {
+      const copy = [...prev.steps];
+      copy.splice(index + 1, 0, cloned);
+      return { ...prev, steps: copy };
+    });
+    setDelayUnits((prev) => ({ ...prev, [cloned.id]: prev[src.id] || 'sec' }));
+  };
+
+  const changeStepType = (stepId: string, nextType: ChatBotStepType) => {
+    if (recordingStepId === stepId && nextType !== 'audio') {
+      stopStream();
+    }
+    if (activeEmojiStepId === stepId && nextType !== 'text') {
+      setActiveEmojiStepId(null);
+    }
+    updateStep(stepId, (s) => {
+      if (s.type === nextType) return s;
+      return {
+        ...s,
+        type: nextType,
+        text: '',
+        dataUrl: '',
+        url: '',
+        name: '',
+      };
+    });
+  };
+
+  const setStepDelay = (stepId: string, rawSeconds: number) => {
+    const clamped = Math.max(
+      0,
+      Math.min(SCHEMA_LIMITS.BOT_STEP_DELAY_MAX, Math.round(Number.isFinite(rawSeconds) ? rawSeconds : 0)),
+    );
+    updateStep(stepId, (s) => ({ ...s, delaySeconds: clamped }));
+  };
+
+  const handleImageFile = async (stepId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProcessingStepId(stepId);
+    setFormError(null);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      updateStep(stepId, (s) => ({
+        ...s,
+        dataUrl,
+        url: '',
+        name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+      }));
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'មិនអាចរៀបចំរូបភាពបានទេ។');
+    } finally {
+      setProcessingStepId(null);
+    }
+  };
+
+  const handleAudioFile = async (stepId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProcessingStepId(stepId);
+    setFormError(null);
+    try {
+      const dataUrl = await readAudioFileToDataUrl(file);
+      updateStep(stepId, (s) => ({
+        ...s,
+        dataUrl,
+        url: '',
+        name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+      }));
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'មិនអាចរៀបចំឯកសារសំឡេងបានទេ។');
+    } finally {
+      setProcessingStepId(null);
+    }
+  };
+
+  const startRecording = async (stepId: string) => {
+    setFormError(null);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setFormError('កម្មវិធីរុករកនេះមិនគាំទ្រការថតសំឡេងផ្ទាល់ទេ។ សូម Upload ឯកសារសំឡេងវិញ។');
+      return;
+    }
+
+    stopStream();
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+      const recorder = new MediaRecorder(stream, {
+        ...(supportedType ? { mimeType: supportedType } : {}),
+        audioBitsPerSecond: 32000,
+      });
+
+      chunksRef.current = [];
+      recordingTargetRef.current = stepId;
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        const targetId = recordingTargetRef.current || stepId;
+        const rawMime = recorder.mimeType || supportedType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: rawMime });
+        stopStream();
+        if (blob.size === 0) return;
+        setProcessingStepId(targetId);
+        try {
+          const dataUrl = await readAudioFileToDataUrl(blob, rawMime);
+          const ext = rawMime.includes('mp4') ? 'm4a' : rawMime.includes('ogg') ? 'ogg' : 'webm';
+          updateStep(targetId, (s) => ({
+            ...s,
+            dataUrl,
+            url: '',
+            name: `voice_${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${ext}`,
+          }));
+        } catch (err) {
+          setFormError(err instanceof Error ? err.message : 'មិនអាចរក្សាទុកសំឡេងថតបានទេ។');
+        } finally {
+          setProcessingStepId(null);
+        }
+      };
+
+      recorderRef.current = recorder;
+      recorder.start(250);
+      setRecordingStepId(stepId);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => {
+          const next = s + 1;
+          if (next >= 60 && recorderRef.current?.state === 'recording') {
+            recorderRef.current.stop();
+          }
+          return next;
+        });
+      }, 1000);
+    } catch {
+      stopStream();
+      setFormError('សូមអនុញ្ញាតឱ្យប្រើមីក្រូហ្វូន (Microphone permission) ជាមុនសិន។');
+    }
+  };
+
+  const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      recorderRef.current.stop();
+    } else {
+      stopStream();
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    const title = form.title.trim();
+    if (!title) {
+      setFormError('សូមបញ្ចូលឈ្មោះ Bot។');
+      return;
+    }
+
+    if (form.steps.length === 0) {
+      setFormError('សូមបន្ថែមយ៉ាងតិច ១ ជំហាន។');
+      return;
+    }
+
+    if (form.steps.length > SCHEMA_LIMITS.BOT_MAX_STEPS) {
+      setFormError(`អាចរក្សាទុកបានអតិបរមា ${SCHEMA_LIMITS.BOT_MAX_STEPS} ជំហានប៉ុណ្ណោះ។`);
+      return;
+    }
+
+    for (let i = 0; i < form.steps.length; i++) {
+      const step = form.steps[i];
+      const num = i + 1;
+      if (!stepHasContent(step)) {
+        setFormError(
+          `ជំហានទី ${num} (${stepTypeLabel(step.type)}) មិនទាន់មានខ្លឹមសារទេ។ សូមបញ្ចូលទិន្នន័យ ឬចុចលុប ×។`,
+        );
+        return;
+      }
+      if (step.url && !isValidHttpsUrl(step.url)) {
+        setFormError(`Link ក្នុងជំហានទី ${num} (${stepTypeLabel(step.type)}) ត្រូវតែផ្តើមដោយ https://`);
+        return;
+      }
+    }
+
+    if (totalApproxBytes > SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX) {
+      setFormError('ទំហំរូបភាព និងសំឡេងរួមគ្នាធំពេក (លើស 900 KB)។ សូមបន្ថយទំហំ ឬប្រើ Link HTTPS សិន។');
+      return;
+    }
+
+    const cleanedSteps: ChatBotStep[] = form.steps.map((s, idx) => ({
+      id: s.id || `step_${Date.now()}_${idx}`,
+      type: s.type,
+      delaySeconds: Math.max(
+        0,
+        Math.min(SCHEMA_LIMITS.BOT_STEP_DELAY_MAX, Math.round(s.delaySeconds || 0)),
+      ),
+      text: s.type === 'text' ? s.text.slice(0, SCHEMA_LIMITS.BOT_TEXT_MAX) : '',
+      dataUrl: s.type === 'image' || s.type === 'audio' ? s.dataUrl : '',
+      url: s.type === 'text' || s.dataUrl ? '' : s.url.trim(),
+      name: s.type === 'text' ? '' : (s.name || '').trim().slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
+    }));
+
+    const matchedPage = form.pageId ? pages.find((p) => p.id === form.pageId) : undefined;
+    const payload: ChatBotInput = {
+      pageId: form.pageId,
+      pageName: matchedPage?.name || '',
+      title,
+      category: form.category.trim() || 'ទូទៅ',
+      emoji: form.emoji.trim() || '🤖',
+      // Keep legacy fields empty when saving multi-step sequence so base64 isn't duplicated in Firestore
+      text: '',
+      imageDataUrl: '',
+      imageUrl: '',
+      audioDataUrl: '',
+      audioUrl: '',
+      audioName: '',
+      videoUrl: '',
+      videoName: '',
+      steps: cleanedSteps,
+      sortOrder: form.sortOrder,
+      isActive: form.isActive,
+    };
+
+    setSaving(true);
+    try {
+      if (editingBot) {
+        await onUpdateBot(editingBot.id, payload);
+      } else {
+        await onCreateBot(payload);
+      }
+      closeModal();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'មិនអាចរក្សាទុក Bot បានទេ។');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-purple-50 border border-purple-100 flex items-center justify-center shrink-0">
+            <Bot3D className="w-7 h-7" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">
+              Chat Bot / លំដាប់សារឆ្លើយតបដូចមនុស្ស
+            </h2>
+            <p className="text-sm text-slate-500 mt-0.5">
+              រៀបចំ Bot ផ្ញើសារបន្តបន្ទាប់តាមជំហាន (Text+Emoji, រូបភាព, សំឡេង Voice, វីដេអូ) ព្រមទាំងកំណត់រយៈពេលរង់ចាំមុនផ្ញើសារនីមួយៗដូចមនុស្ស Chat ផ្ទាល់។
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors shrink-0"
+        >
+          <Plus3D className="w-5 h-5" />
+          <span>បង្កើត Bot ថ្មី</span>
+        </button>
+      </div>
+
+      {/* Filters */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col md:flex-row gap-3">
+        <div className="relative flex-1">
+          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2">
+            <Search3D className="w-4 h-4" />
+          </span>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ស្វែងរកតាមឈ្មោះ Bot, អត្ថបទ ឬប្រភេទ..."
+            className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+          />
+        </div>
+
+        <select
+          value={pageFilter}
+          onChange={(e) => setPageFilter(e.target.value)}
+          aria-label="ច្រោះតាម Page"
+          className="px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:bg-white focus:border-blue-600"
+        >
+          <option value="all">គ្រប់ Page ទាំងអស់</option>
+          <option value="global">ប្រើរួម (គ្រប់ Page)</option>
+          {pages.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          aria-label="ច្រោះតាមប្រភេទ"
+          className="px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:bg-white focus:border-blue-600"
+        >
+          <option value="all">គ្រប់ប្រភេទ</option>
+          {BOT_CATEGORIES.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Bot Grid */}
+      {loading ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
+          កំពុងទាញបញ្ជី Chat Bot...
+        </div>
+      ) : filteredBots.length === 0 ? (
+        <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-slate-100 mx-auto flex items-center justify-center mb-3">
+            <Bot3D className="w-7 h-7" />
+          </div>
+          <h3 className="text-base font-semibold text-slate-900">មិនទាន់មាន Chat Bot ទេ</h3>
+          <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
+            ចុចប៊ូតុង “បង្កើត Bot ថ្មី” ដើម្បីរៀបចំលំដាប់សារបន្តបន្ទាប់ (Text, Emoji, រូបភាព, សំឡេង Voice, វីដេអូ) ព្រមទាំងកំណត់រយៈពេលផ្ញើសារនីមួយៗ។
+          </p>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl"
+          >
+            <Plus3D className="w-4 h-4" />
+            <span>បង្កើត Bot ដំបូង</span>
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {filteredBots.map((bot) => {
+            const steps = getBotSteps(bot);
+            const totalWait = getTotalSequenceDelaySeconds(steps);
+            const firstImage = steps.find((s) => s.type === 'image' && (s.dataUrl || s.url));
+            const firstAudio = steps.find((s) => s.type === 'audio' && (s.dataUrl || s.url));
+            const firstVideo = steps.find((s) => s.type === 'video' && s.url);
+            const scopeLabel = bot.pageId
+              ? pages.find((p) => p.id === bot.pageId)?.name || bot.pageName || 'Page'
+              : 'គ្រប់ Page';
+
+            return (
+              <div
+                key={bot.id}
+                className={`bg-white border rounded-2xl p-4 shadow-sm flex flex-col gap-3 transition-colors ${
+                  bot.isActive ? 'border-slate-200' : 'border-slate-200 bg-slate-50/70 opacity-75'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-2.5">
+                    <span className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xl shrink-0">
+                      {bot.emoji || '🤖'}
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-900 truncate">{bot.title}</h3>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
+                        <span className="font-medium text-blue-700">{scopeLabel}</span>
+                        <span>·</span>
+                        <span>{bot.category || 'ទូទៅ'}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void onToggleBotActive(bot)}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors shrink-0 ${
+                      bot.isActive
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                    }`}
+                  >
+                    {bot.isActive ? 'បើក' : 'បិទ'}
+                  </button>
+                </div>
+
+                {/* Ordered step sequence preview */}
+                <div className="space-y-2 flex-1">
+                  {steps.length === 0 ? (
+                    <div className="text-xs text-slate-400 italic bg-slate-50 border border-dashed border-slate-200 rounded-xl px-3 py-2">
+                      មិនទាន់មានជំហានសារទេ
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {steps.slice(0, 4).map((step, idx) => (
+                        <div
+                          key={step.id || idx}
+                          className="rounded-xl border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 flex items-start gap-2"
+                        >
+                          <span className="w-5 h-5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-700 flex items-center justify-center shrink-0 mt-0.5">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${stepBadgeClasses(
+                                  step.type,
+                                )}`}
+                              >
+                                {stepTypeLabel(step.type)}
+                              </span>
+                              <span className="text-[10px] text-slate-500 font-medium inline-flex items-center gap-0.5">
+                                <Clock3D className="w-3 h-3" />
+                                {formatDelayKhmer(step.delaySeconds)}
+                              </span>
+                            </div>
+                            {step.type === 'text' ? (
+                              <p className="text-xs text-slate-700 line-clamp-2 break-words mt-0.5">
+                                {step.text}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {step.name ||
+                                  (step.type === 'image'
+                                    ? 'រូបភាព'
+                                    : step.type === 'audio'
+                                      ? 'សំឡេង Voice'
+                                      : step.url)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+
+                      {steps.length > 4 && (
+                        <div className="text-[11px] font-medium text-purple-700 pl-2">
+                          + {steps.length - 4} ជំហានទៀត
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Quick media previews */}
+                  {firstImage && (
+                    <div className="rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
+                      <img
+                        src={firstImage.dataUrl || firstImage.url}
+                        alt={bot.title}
+                        className="w-full h-28 object-cover"
+                      />
+                    </div>
+                  )}
+
+                  {firstAudio && (
+                    <div className="rounded-xl bg-rose-50/60 border border-rose-200/70 p-2 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-700">
+                        <Volume3D className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{firstAudio.name || 'សំឡេង Voice'}</span>
+                      </div>
+                      <audio
+                        controls
+                        preload="none"
+                        src={firstAudio.dataUrl || firstAudio.url}
+                        className="w-full h-8"
+                      />
+                    </div>
+                  )}
+
+                  {firstVideo && (
+                    <div className="rounded-xl bg-indigo-50/60 border border-indigo-200/70 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-indigo-700">
+                      <span className="inline-flex items-center gap-1.5 min-w-0 font-medium">
+                        <Video3D className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{firstVideo.name || 'វីដេអូ'}</span>
+                      </span>
+                      <a
+                        href={firstVideo.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:underline shrink-0"
+                      >
+                        <Link3D className="w-3.5 h-3.5" />
+                        មើល
+                      </a>
+                    </div>
+                  )}
+                </div>
+
+                {/* Sequence summary + actions */}
+                <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                    <span className="font-semibold text-purple-700">{steps.length} ជំហាន</span>
+                    <span>·</span>
+                    <span>រយៈពេល {formatDelayKhmer(totalWait)}</span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(bot)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                    >
+                      <Edit3D className="w-3.5 h-3.5" />
+                      កែ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRequestDeleteBot(bot)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
+                    >
+                      <Trash3D className="w-3.5 h-3.5" />
+                      លុប
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Create / Edit Multi-Step Bot Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="chatbot-modal-title"
+        >
+          <form
+            onSubmit={(e) => void handleSubmit(e)}
+            className="modal-pop-in w-full max-w-3xl max-h-[92vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Bot3D className="w-6 h-6" />
+                <div>
+                  <h3 id="chatbot-modal-title" className="text-base font-bold text-slate-900">
+                    {editingBot ? 'កែប្រែ Chat Bot' : 'បង្កើត Chat Bot ថ្មី'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    រៀបចំលំដាប់សារបន្តបន្ទាប់ និងកំណត់រយៈពេលផ្ញើដូចមនុស្ស Chat ផ្ទាល់ (អតិបរមា {SCHEMA_LIMITS.BOT_MAX_STEPS} ជំហាន)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeModal}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                aria-label="បិទ"
+              >
+                <Close3D className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="p-5 overflow-y-auto space-y-5">
+              {formError && (
+                <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2.5 flex items-center gap-2">
+                  <Alert3D className="w-4 h-4 shrink-0" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              {/* Metadata: Title + Page + Category + Icon */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ឈ្មោះ Bot <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={SCHEMA_LIMITS.BOT_TITLE_MAX}
+                    value={form.title}
+                    onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
+                    placeholder="ឧ. ឆ្លើយតម្លៃ + រូបភាព + Voice"
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ប្រើសម្រាប់ Page
+                  </label>
+                  <select
+                    value={form.pageId}
+                    onChange={(e) => setForm((prev) => ({ ...prev, pageId: e.target.value }))}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-blue-600"
+                  >
+                    <option value="">គ្រប់ Page ទាំងអស់</option>
+                    {pages.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ប្រភេទ
+                  </label>
+                  <select
+                    value={form.category}
+                    onChange={(e) => setForm((prev) => ({ ...prev, category: e.target.value }))}
+                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-blue-600"
+                  >
+                    {BOT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Emoji សម្គាល់ Bot
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    {BOT_ICON_EMOJIS.slice(0, 10).map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, emoji: em }))}
+                        className={`w-8 h-8 text-base rounded-lg border transition-colors ${
+                          form.emoji === em
+                            ? 'bg-blue-50 border-blue-500'
+                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Sequence Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">
+                    លំដាប់សារបន្តបន្ទាប់ ({form.steps.length}/{SCHEMA_LIMITS.BOT_MAX_STEPS})
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    Bot នឹងផ្ញើតាមលេខរៀង ទី 1 → ទី 2 → ទី 3 ដោយរង់ចាំតាមនាទី/វិនាទីដែលបានកំណត់
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-50 border border-purple-200 text-xs font-semibold text-purple-800">
+                  <Clock3D className="w-3.5 h-3.5" />
+                  <span>សរុប: {formatDelayKhmer(totalDelaySeconds)}</span>
+                </div>
+              </div>
+
+              {/* Numbered Step Timeline */}
+              <div className="relative space-y-3">
+                {form.steps.map((step, index) => {
+                  const unit = delayUnits[step.id] || 'sec';
+                  const displayDelayVal =
+                    unit === 'min' ? Math.round((step.delaySeconds / 60) * 10) / 10 : step.delaySeconds;
+                  const isProcessingThis = processingStepId === step.id;
+                  const isRecordingThis = recordingStepId === step.id;
+                  const isEmojiOpen = activeEmojiStepId === step.id;
+
+                  return (
+                    <div key={step.id} className="relative">
+                      {/* Vertical connector between steps */}
+                      {index < form.steps.length - 1 && (
+                        <div
+                          className="absolute left-5 -bottom-3 w-0.5 h-3 bg-purple-200 pointer-events-none"
+                          aria-hidden="true"
+                        />
+                      )}
+
+                      <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                        {/* Step top toolbar */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-lg bg-purple-600 text-white text-xs font-bold shrink-0">
+                              ទី {index + 1}
+                            </span>
+
+                            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 gap-0.5">
+                              {(['text', 'image', 'audio', 'video'] as ChatBotStepType[]).map(
+                                (typeOpt) => (
+                                  <button
+                                    key={typeOpt}
+                                    type="button"
+                                    onClick={() => changeStepType(step.id, typeOpt)}
+                                    className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                      step.type === typeOpt
+                                        ? 'bg-slate-900 text-white'
+                                        : 'text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {stepTypeLabel(typeOpt)}
+                                  </button>
+                                ),
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={index === 0}
+                              onClick={() => moveStep(index, -1)}
+                              className="px-2 py-1 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-35"
+                              title="រំកិលឡើងលើ"
+                              aria-label="រំកិលឡើងលើ"
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              disabled={index === form.steps.length - 1}
+                              onClick={() => moveStep(index, 1)}
+                              className="px-2 py-1 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-35"
+                              title="រំកិលចុះក្រោម"
+                              aria-label="រំកិលចុះក្រោម"
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              disabled={form.steps.length >= SCHEMA_LIMITS.BOT_MAX_STEPS}
+                              onClick={() => duplicateStep(index)}
+                              className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-35"
+                              title="ចម្លងជំហាននេះ"
+                            >
+                              ចម្លង
+                            </button>
+                            <button
+                              type="button"
+                              disabled={form.steps.length <= 1}
+                              onClick={() => removeStep(step.id)}
+                              className="px-2 py-1 text-xs font-bold text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-35"
+                              title="លុបជំហាននេះ"
+                              aria-label="លុបជំហាននេះ"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Delay selector */}
+                        <div className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <Clock3D className="w-4 h-4 shrink-0" />
+                            <span className="font-semibold text-slate-700">រង់ចាំមុនផ្ញើ:</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={unit === 'min' ? 60 : SCHEMA_LIMITS.BOT_STEP_DELAY_MAX}
+                              step={unit === 'min' ? 0.5 : 1}
+                              value={displayDelayVal}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (Number.isNaN(val)) {
+                                  setStepDelay(step.id, 0);
+                                } else {
+                                  setStepDelay(step.id, unit === 'min' ? val * 60 : val);
+                                }
+                              }}
+                              className="w-20 px-2 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg font-mono text-slate-900 focus:outline-none focus:bg-white focus:border-blue-600"
+                            />
+                            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDelayUnits((prev) => ({ ...prev, [step.id]: 'sec' }))
+                                }
+                                className={`px-2 py-0.5 text-[11px] font-medium rounded-md ${
+                                  unit === 'sec'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-600 hover:bg-slate-200'
+                                }`}
+                              >
+                                វិនាទី
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDelayUnits((prev) => ({ ...prev, [step.id]: 'min' }))
+                                }
+                                className={`px-2 py-0.5 text-[11px] font-medium rounded-md ${
+                                  unit === 'min'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-600 hover:bg-slate-200'
+                                }`}
+                              >
+                                នាទី
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1">
+                            {STEP_DELAY_PRESETS.map((preset) => (
+                              <button
+                                key={preset.seconds}
+                                type="button"
+                                onClick={() => {
+                                  setStepDelay(step.id, preset.seconds);
+                                  setDelayUnits((prev) => ({
+                                    ...prev,
+                                    [step.id]: preset.seconds >= 60 ? 'min' : 'sec',
+                                  }));
+                                }}
+                                className={`px-2 py-0.5 text-[11px] rounded-md border transition-colors ${
+                                  step.delaySeconds === preset.seconds
+                                    ? 'bg-purple-100 text-purple-800 border-purple-300 font-semibold'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Step content editor */}
+                        {step.type === 'text' && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-slate-600">
+                                {step.delaySeconds === 0
+                                  ? 'ផ្ញើសារអក្សរភ្លាមៗ'
+                                  : `រង់ចាំ ${formatDelayKhmer(step.delaySeconds)} រួចផ្ញើសារអក្សរ`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveEmojiStepId((cur) => (cur === step.id ? null : step.id))
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg"
+                              >
+                                <Smile3D className="w-3.5 h-3.5" />
+                                <span>Emoji</span>
+                              </button>
+                            </div>
+
+                            {isEmojiOpen && (
+                              <div className="p-2 bg-amber-50/70 border border-amber-200 rounded-xl flex flex-wrap gap-1">
+                                {QUICK_EMOJIS.map((em) => (
+                                  <button
+                                    key={em}
+                                    type="button"
+                                    onClick={() =>
+                                      updateStep(step.id, (s) => ({
+                                        ...s,
+                                        text: `${s.text}${em}`.slice(0, SCHEMA_LIMITS.BOT_TEXT_MAX),
+                                      }))
+                                    }
+                                    className="w-7 h-7 text-base rounded-lg hover:bg-white transition-colors"
+                                  >
+                                    {em}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            <textarea
+                              rows={3}
+                              maxLength={SCHEMA_LIMITS.BOT_TEXT_MAX}
+                              value={step.text}
+                              onChange={(e) =>
+                                updateStep(step.id, (s) => ({ ...s, text: e.target.value }))
+                              }
+                              placeholder={
+                                index === 0
+                                  ? 'ឧ. សួស្តីបង! អរគុណដែលបានទាក់ទងមកហាង 🙏✨'
+                                  : 'ឧ. ឈុតនេះតម្លៃ 15$ ដឹកជញ្ជូនហ្វ្រីទូទាំងប្រទេសបង 😊'
+                              }
+                              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600"
+                            />
+                            <div className="text-right text-[10px] text-slate-400">
+                              {step.text.length} / {SCHEMA_LIMITS.BOT_TEXT_MAX}
+                            </div>
+                          </div>
+                        )}
+
+                        {step.type === 'image' && (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-800">
+                                <Image3D className="w-4 h-4" />
+                                <span>រូបភាព (ផ្ញើក្នុង Messenger Chat)</span>
+                              </span>
+                              <label className="cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg">
+                                <span>{isProcessingThis ? 'កំពុងបង្រួម...' : 'Upload រូបភាព'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/jpeg,image/png,image/webp,image/gif"
+                                  className="sr-only"
+                                  disabled={isProcessingThis}
+                                  onChange={(e) => void handleImageFile(step.id, e)}
+                                />
+                              </label>
+                            </div>
+
+                            {step.dataUrl ? (
+                              <div className="flex items-start gap-3 bg-white border border-slate-200 rounded-xl p-2.5">
+                                <img
+                                  src={step.dataUrl}
+                                  alt={step.name || 'Preview'}
+                                  className="w-20 h-20 object-cover rounded-lg border border-slate-200"
+                                />
+                                <div className="space-y-1 text-xs text-slate-600 min-w-0">
+                                  <div className="truncate font-medium">{step.name || 'រូបភាព'}</div>
+                                  <div>ទំហំ: {formatBytesKb(step.dataUrl.length)}</div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateStep(step.id, (s) => ({
+                                        ...s,
+                                        dataUrl: '',
+                                        name: '',
+                                      }))
+                                    }
+                                    className="px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
+                                  >
+                                    ដករូបភាពចេញ
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <input
+                                type="url"
+                                value={step.url}
+                                onChange={(e) =>
+                                  updateStep(step.id, (s) => ({ ...s, url: e.target.value }))
+                                }
+                                placeholder="ឬដាក់ Link រូបភាព https://..."
+                                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        {step.type === 'audio' && (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-800">
+                                <Mic3D className="w-4 h-4" />
+                                <span>សំឡេង / Voice (ផ្ញើក្នុង Messenger Chat)</span>
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {isRecordingThis ? (
+                                  <button
+                                    type="button"
+                                    onClick={stopRecording}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg"
+                                  >
+                                    <span>បញ្ឈប់ថត ({recordSeconds}s)</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void startRecording(step.id)}
+                                    disabled={isProcessingThis || Boolean(recordingStepId)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg disabled:opacity-50"
+                                  >
+                                    <span>ថតសំឡេង</span>
+                                  </button>
+                                )}
+
+                                <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg">
+                                  <span>{isProcessingThis ? 'កំពុងអាន...' : 'Upload សំឡេង'}</span>
+                                  <input
+                                    type="file"
+                                    accept="audio/*"
+                                    className="sr-only"
+                                    disabled={isProcessingThis || Boolean(recordingStepId)}
+                                    onChange={(e) => void handleAudioFile(step.id, e)}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+
+                            {step.dataUrl ? (
+                              <div className="space-y-2 bg-white border border-slate-200 rounded-xl p-2.5">
+                                <audio controls src={step.dataUrl} className="w-full h-9" />
+                                <div className="flex items-center justify-between text-xs text-slate-600 gap-2">
+                                  <span className="truncate">
+                                    {step.name || 'Voice'} · {formatBytesKb(step.dataUrl.length)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateStep(step.id, (s) => ({
+                                        ...s,
+                                        dataUrl: '',
+                                        name: '',
+                                      }))
+                                    }
+                                    className="px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg shrink-0"
+                                  >
+                                    ដកសំឡេងចេញ
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <input
+                                type="url"
+                                value={step.url}
+                                onChange={(e) =>
+                                  updateStep(step.id, (s) => ({ ...s, url: e.target.value }))
+                                }
+                                placeholder="ឬដាក់ Link សំឡេង https://... (.mp3 / .m4a / .ogg)"
+                                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        {step.type === 'video' && (
+                          <div className="space-y-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-800">
+                              <Video3D className="w-4 h-4" />
+                              <span>វីដេអូ (Link HTTPS ផ្ទាល់ — ផ្ញើក្នុង Messenger Chat)</span>
+                            </span>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <input
+                                type="url"
+                                value={step.url}
+                                onChange={(e) =>
+                                  updateStep(step.id, (s) => ({ ...s, url: e.target.value }))
+                                }
+                                placeholder="https://example.com/video.mp4"
+                                className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                              />
+                              <input
+                                type="text"
+                                maxLength={SCHEMA_LIMITS.BOT_NAME_MAX}
+                                value={step.name}
+                                onChange={(e) =>
+                                  updateStep(step.id, (s) => ({ ...s, name: e.target.value }))
+                                }
+                                placeholder="ចំណងជើងវីដេអូ (ស្រេចចិត្ត)"
+                                className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-600"
+                              />
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              គួរប្រើ Link `.mp4` ផ្ទាល់ (CDN/Storage — អតិបរមា 25 MB តាម Meta) ដើម្បីផ្ញើបានលឿន។
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Add step buttons */}
+              <div className="rounded-2xl border border-dashed border-purple-300 bg-purple-50/40 p-3 space-y-2">
+                <div className="text-xs font-semibold text-purple-900">
+                  + បន្ថែមជំហានបន្តបន្ទាប់:
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <button
+                    type="button"
+                    disabled={form.steps.length >= SCHEMA_LIMITS.BOT_MAX_STEPS}
+                    onClick={() => addStep('text')}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-purple-800 bg-white border border-purple-200 hover:bg-purple-50 rounded-xl disabled:opacity-40"
+                  >
+                    <Smile3D className="w-4 h-4" />
+                    <span>+ Text / Emoji</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={form.steps.length >= SCHEMA_LIMITS.BOT_MAX_STEPS}
+                    onClick={() => addStep('image')}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-800 bg-white border border-sky-200 hover:bg-sky-50 rounded-xl disabled:opacity-40"
+                  >
+                    <Image3D className="w-4 h-4" />
+                    <span>+ រូបភាព</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={form.steps.length >= SCHEMA_LIMITS.BOT_MAX_STEPS}
+                    onClick={() => addStep('audio')}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-800 bg-white border border-rose-200 hover:bg-rose-50 rounded-xl disabled:opacity-40"
+                  >
+                    <Mic3D className="w-4 h-4" />
+                    <span>+ សំឡេង</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={form.steps.length >= SCHEMA_LIMITS.BOT_MAX_STEPS}
+                    onClick={() => addStep('video')}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-800 bg-white border border-indigo-200 hover:bg-indigo-50 rounded-xl disabled:opacity-40"
+                  >
+                    <Video3D className="w-4 h-4" />
+                    <span>+ វីដេអូ</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Storage meter */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-slate-600">
+                  <span>ទំហំរក្សាទុកក្នុង Bot នេះ (គ្រប់ជំហានរួមគ្នា)</span>
+                  <span className={usagePercent > 90 ? 'text-red-600 font-semibold' : 'font-medium'}>
+                    {formatBytesKb(totalApproxBytes)} / {formatBytesKb(SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX)}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      usagePercent > 90
+                        ? 'bg-red-500'
+                        : usagePercent > 70
+                          ? 'bg-amber-500'
+                          : 'bg-blue-600'
+                    }`}
+                    style={{ width: `${usagePercent}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-600">
+                <span className="font-semibold text-slate-800">{form.steps.length} ជំហាន</span>
+                <span> · រយៈពេលផ្ញើសរុប ~{formatDelayKhmer(totalDelaySeconds)}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  disabled={saving}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl"
+                >
+                  បោះបង់
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || Boolean(processingStepId) || Boolean(recordingStepId)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-xl"
+                >
+                  <Check3D className="w-4 h-4" />
+                  <span>
+                    {saving
+                      ? 'កំពុងរក្សាទុក...'
+                      : editingBot
+                        ? 'រក្សាទុកការកែប្រែ'
+                        : 'រក្សាទុក Bot'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

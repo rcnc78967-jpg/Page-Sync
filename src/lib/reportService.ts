@@ -21,6 +21,10 @@ import {
   clampInt,
   sanitizeText,
   SCHEMA_LIMITS,
+  type ChatBot,
+  type ChatBotInput,
+  type ChatBotStep,
+  type ChatBotStepType,
   type DailyReport,
   type DailyReportInput,
   type FacebookPage,
@@ -38,6 +42,7 @@ const PAGES_COLLECTION = 'pages';
 const REPORTS_COLLECTION = 'dailyReports';
 const INTERACTIONS_COLLECTION = 'pageInteractions';
 const MISSED_SLA_COLLECTION = 'missedSlaAlerts';
+const CHAT_BOTS_COLLECTION = 'chatBots';
 
 export function subscribePages(
   uid: string,
@@ -1585,3 +1590,234 @@ export async function seedSampleData(uid: string): Promise<void> {
     handleFirestoreError(error, OperationType.WRITE, `${PAGES_COLLECTION} & ${REPORTS_COLLECTION}`);
   }
 }
+
+function sanitizeBotHttpsUrl(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return trimmed.slice(0, SCHEMA_LIMITS.MEDIA_URL_MAX);
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return '';
+}
+
+function sanitizeBotDataUrl(raw: string, kind: 'image' | 'audio'): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.length > SCHEMA_LIMITS.BOT_DATA_URL_MAX) return '';
+  const regex =
+    kind === 'image'
+      ? /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/
+      : /^data:audio\/(mpeg|mp3|mp4|x-m4a|m4a|ogg|webm|wav|aac);base64,[A-Za-z0-9+/=]+$/;
+  return regex.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeChatBotSteps(rawSteps?: ChatBotStep[]): ChatBotStep[] {
+  if (!Array.isArray(rawSteps)) return [];
+  const valid: ChatBotStep[] = [];
+  for (const raw of rawSteps.slice(0, SCHEMA_LIMITS.BOT_MAX_STEPS)) {
+    const type: ChatBotStepType =
+      raw.type === 'image' || raw.type === 'audio' || raw.type === 'video' ? raw.type : 'text';
+    const id =
+      (raw.id || `step_${valid.length}`)
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64) || `step_${valid.length}`;
+    const delaySeconds = clampInt(raw.delaySeconds ?? 0, 0, SCHEMA_LIMITS.BOT_STEP_DELAY_MAX);
+    const text = type === 'text' ? (raw.text || '').trim().slice(0, SCHEMA_LIMITS.BOT_TEXT_MAX) : '';
+    const dataUrl =
+      type === 'image'
+        ? sanitizeBotDataUrl(raw.dataUrl || '', 'image')
+        : type === 'audio'
+          ? sanitizeBotDataUrl(raw.dataUrl || '', 'audio')
+          : '';
+    const url =
+      type === 'text' || dataUrl ? '' : sanitizeBotHttpsUrl(raw.url || '');
+    const name = type === 'text' ? '' : sanitizeText(raw.name || '', SCHEMA_LIMITS.BOT_NAME_MAX);
+
+    if (type === 'text' && !text) continue;
+    if (type === 'video' && !url) continue;
+    if ((type === 'image' || type === 'audio') && !dataUrl && !url) continue;
+
+    valid.push({ id, type, delaySeconds, text, dataUrl, url, name });
+  }
+  return valid;
+}
+
+function normalizeChatBotPayload(input: ChatBotInput) {
+  const pageId = (input.pageId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 128);
+  const title = sanitizeText(input.title, SCHEMA_LIMITS.BOT_TITLE_MAX) || 'Bot';
+  const category = sanitizeText(input.category || '', SCHEMA_LIMITS.BOT_CATEGORY_MAX);
+  const emoji = sanitizeText(input.emoji || '', SCHEMA_LIMITS.BOT_EMOJI_MAX);
+  const steps = sanitizeChatBotSteps(input.steps);
+  const usingSteps = steps.length > 0;
+
+  // When using multi-step sequence, keep legacy media fields empty to avoid duplicating base64 payloads
+  const text = usingSteps
+    ? ''
+    : (input.text || '').trim().slice(0, SCHEMA_LIMITS.BOT_TEXT_MAX);
+  const imageDataUrl = usingSteps ? '' : sanitizeBotDataUrl(input.imageDataUrl, 'image');
+  const imageUrl = usingSteps || imageDataUrl ? '' : sanitizeBotHttpsUrl(input.imageUrl);
+  const audioDataUrl = usingSteps ? '' : sanitizeBotDataUrl(input.audioDataUrl, 'audio');
+  const audioUrl = usingSteps || audioDataUrl ? '' : sanitizeBotHttpsUrl(input.audioUrl);
+  const audioName = usingSteps ? '' : sanitizeText(input.audioName || '', SCHEMA_LIMITS.BOT_NAME_MAX);
+  const videoUrl = usingSteps ? '' : sanitizeBotHttpsUrl(input.videoUrl);
+  const videoName = usingSteps ? '' : sanitizeText(input.videoName || '', SCHEMA_LIMITS.BOT_NAME_MAX);
+  const pageName = pageId ? sanitizeText(input.pageName || '', SCHEMA_LIMITS.PAGE_NAME_MAX) : '';
+  const sortOrder = clampInt(input.sortOrder ?? 0, 0, 100000);
+  const isActive = Boolean(input.isActive);
+
+  let approxBytes =
+    text.length +
+    imageDataUrl.length +
+    imageUrl.length +
+    audioDataUrl.length +
+    audioUrl.length +
+    videoUrl.length;
+  for (const s of steps) {
+    approxBytes += s.text.length + s.dataUrl.length + s.url.length + s.name.length + 64;
+  }
+  if (approxBytes > SCHEMA_LIMITS.BOT_TOTAL_BYTES_MAX) {
+    throw new Error('ទំហំរូបភាព និងសំឡេងរួមគ្នាធំពេក (លើស 900 KB)។ សូមបង្រួមរូប ប្រើសំឡេងខ្លី ឬដាក់ Link HTTPS។');
+  }
+
+  return {
+    pageId,
+    pageName,
+    title,
+    category,
+    emoji,
+    text,
+    imageDataUrl,
+    imageUrl,
+    audioDataUrl,
+    audioUrl,
+    audioName,
+    videoUrl,
+    videoName,
+    steps,
+    sortOrder,
+    isActive,
+  };
+}
+
+export function subscribeChatBots(
+  uid: string,
+  onData: (bots: ChatBot[]) => void,
+  onError: (err: Error) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, CHAT_BOTS_COLLECTION),
+    where('ownerId', '==', uid),
+    limit(200),
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: ChatBot[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const rawSteps = Array.isArray(d.steps) ? (d.steps as Array<Record<string, unknown>>) : [];
+        const steps: ChatBotStep[] = rawSteps.slice(0, SCHEMA_LIMITS.BOT_MAX_STEPS).map((s, idx) => ({
+          id: String(s?.id ?? `step_${idx}`),
+          type:
+            s?.type === 'image' || s?.type === 'audio' || s?.type === 'video' ? s.type : 'text',
+          delaySeconds: clampInt(Number(s?.delaySeconds ?? 0), 0, SCHEMA_LIMITS.BOT_STEP_DELAY_MAX),
+          text: String(s?.text ?? ''),
+          dataUrl: String(s?.dataUrl ?? ''),
+          url: String(s?.url ?? ''),
+          name: String(s?.name ?? ''),
+        }));
+        return {
+          id: docSnap.id,
+          ownerId: String(d.ownerId ?? ''),
+          pageId: String(d.pageId ?? ''),
+          pageName: String(d.pageName ?? ''),
+          title: String(d.title ?? ''),
+          category: String(d.category ?? ''),
+          emoji: String(d.emoji ?? ''),
+          text: String(d.text ?? ''),
+          imageDataUrl: String(d.imageDataUrl ?? ''),
+          imageUrl: String(d.imageUrl ?? ''),
+          audioDataUrl: String(d.audioDataUrl ?? ''),
+          audioUrl: String(d.audioUrl ?? ''),
+          audioName: String(d.audioName ?? ''),
+          videoUrl: String(d.videoUrl ?? ''),
+          videoName: String(d.videoName ?? ''),
+          steps,
+          sortOrder: Number(d.sortOrder ?? 0),
+          isActive: Boolean(d.isActive ?? true),
+          createdAt: d.createdAt ?? null,
+          updatedAt: d.updatedAt ?? null,
+        };
+      });
+      items.sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return a.title.localeCompare(b.title, 'km');
+      });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, CHAT_BOTS_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
+export async function createChatBot(uid: string, input: ChatBotInput): Promise<string> {
+  const payload = normalizeChatBotPayload(input);
+  const botRef = doc(collection(db, CHAT_BOTS_COLLECTION));
+  try {
+    await setDoc(botRef, {
+      ownerId: uid,
+      ...payload,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return botRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${CHAT_BOTS_COLLECTION}/${botRef.id}`);
+  }
+}
+
+export async function updateChatBot(botId: string, input: ChatBotInput): Promise<void> {
+  const payload = normalizeChatBotPayload(input);
+  const botRef = doc(db, CHAT_BOTS_COLLECTION, botId);
+  try {
+    await updateDoc(botRef, {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${CHAT_BOTS_COLLECTION}/${botId}`);
+  }
+}
+
+export async function toggleChatBotActive(botId: string, isActive: boolean): Promise<void> {
+  const botRef = doc(db, CHAT_BOTS_COLLECTION, botId);
+  try {
+    await updateDoc(botRef, {
+      isActive,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${CHAT_BOTS_COLLECTION}/${botId}`);
+  }
+}
+
+export async function deleteChatBot(botId: string): Promise<void> {
+  const botRef = doc(db, CHAT_BOTS_COLLECTION, botId);
+  try {
+    await deleteDoc(botRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${CHAT_BOTS_COLLECTION}/${botId}`);
+  }
+}
+
