@@ -28,6 +28,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isMasterDeveloper() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'darahouthr@gmail.com';
+    }
+
     // Validation blueprint: FacebookPage
     function isValidFacebookPage(data) {
       return data.keys().hasAll([
@@ -535,6 +541,177 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(botId)
         && existing().ownerId == request.auth.uid;
+    }
+
+    // Validation blueprint: UserLicense
+    function isValidUserLicense(data) {
+      return data.keys().hasAll([
+          'userId',
+          'email',
+          'status',
+          'plan',
+          'trialStartedAtMs',
+          'expiresAtMs',
+          'lastLoginAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'email',
+          'displayName',
+          'photoURL',
+          'status',
+          'plan',
+          'trialStartedAtMs',
+          'expiresAtMs',
+          'note',
+          'lastLoginAtMs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500 && (data.photoURL == '' || data.photoURL.matches('^https://.*'))))
+        && data.status is string
+        && data.status in ['active', 'disabled']
+        && data.plan is string
+        && data.plan in ['trial', 'paid', 'developer']
+        && data.trialStartedAtMs is int
+        && data.trialStartedAtMs >= 1700000000000
+        && data.trialStartedAtMs <= 4102444800000
+        && data.expiresAtMs is int
+        && data.expiresAtMs >= 1700000000000
+        && data.expiresAtMs <= 4102444800000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && data.lastLoginAtMs is int
+        && data.lastLoginAtMs >= 1700000000000
+        && data.lastLoginAtMs <= 4102444800000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /userLicenses/{userId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && (request.auth.uid == userId || isMasterDeveloper());
+
+      allow list: if isMasterDeveloper();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserLicense(incoming())
+        && incoming().userId == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isMasterDeveloper()
+          || (
+            incoming().status == 'active'
+            && incoming().plan == 'trial'
+            && incoming().trialStartedAtMs >= request.time.toMillis() - 3600000
+            && incoming().trialStartedAtMs <= request.time.toMillis() + 3600000
+            && incoming().expiresAtMs == incoming().trialStartedAtMs + 1296000000
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserLicense(incoming())
+        && incoming().userId == existing().userId
+        && incoming().email == existing().email
+        && incoming().trialStartedAtMs == existing().trialStartedAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isMasterDeveloper()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'plan',
+              'expiresAtMs',
+              'note',
+              'displayName',
+              'photoURL',
+              'lastLoginAtMs',
+              'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'photoURL',
+              'lastLoginAtMs',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isMasterDeveloper()
+        && isValidId(userId);
+    }
+
+    // Validation blueprint: AppConfig
+    function isValidAppConfig(data) {
+      return data.keys().hasAll([
+          'telegramUrl',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'telegramUrl',
+          'telegramHandle',
+          'supportNote',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && data.telegramUrl is string
+        && data.telegramUrl.size() <= 300
+        && (data.telegramUrl == '' || data.telegramUrl.matches('^https://(t\\.me|telegram\\.me)/[A-Za-z0-9_/+\\-?=&.%]+$'))
+        && (!('telegramHandle' in data) || (data.telegramHandle is string && data.telegramHandle.size() <= 80))
+        && (!('supportNote' in data) || (data.supportNote is string && data.supportNote.size() <= 300))
+        && data.updatedBy is string
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isSignedIn()
+        && isValidId(configId)
+        && configId == 'developer';
+
+      allow list: if false;
+
+      allow create: if isMasterDeveloper()
+        && isValidId(configId)
+        && configId == 'developer'
+        && isValidAppConfig(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isMasterDeveloper()
+        && isValidId(configId)
+        && configId == 'developer'
+        && isValidAppConfig(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'telegramUrl',
+          'telegramHandle',
+          'supportNote',
+          'updatedBy',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
   }
 }

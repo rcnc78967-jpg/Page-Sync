@@ -613,6 +613,129 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserLicense": {
+      "title": "UserLicense",
+      "description": "Per-user Web App access control, 15-day free trial tracker, and Developer-managed renewal record keyed by Auth UID and searchable by Gmail.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified lowercase Gmail address of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Display name from Google profile."
+        },
+        "photoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Optional HTTPS avatar URL from Google profile."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "disabled"],
+          "description": "Whether the Developer allows this user to access the Web App."
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["trial", "paid", "developer"],
+          "description": "License tier: 15-day free trial, paid/renewed, or master developer."
+        },
+        "trialStartedAtMs": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds when the user first signed in."
+        },
+        "expiresAtMs": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds when access expires."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional note maintained by the Master Developer."
+        },
+        "lastLoginAtMs": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds of the user's most recent session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "status",
+        "plan",
+        "trialStartedAtMs",
+        "expiresAtMs",
+        "lastLoginAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global Developer contact configuration (Telegram link & support note) editable only by the Master Developer.",
+      "type": "object",
+      "properties": {
+        "telegramUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "HTTPS Telegram contact URL (e.g. https://t.me/username)."
+        },
+        "telegramHandle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional Telegram @handle label."
+        },
+        "supportNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional message displayed on the expired screen and Settings page."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the Master Developer who last updated this configuration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "telegramUrl",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -645,6 +768,18 @@
         "$ref": "#/entities/ChatBot"
       },
       "description": "Stores reusable Chat Bot quick-reply templates with text, emoji, image, audio, and video URLs."
+    },
+    "/userLicenses/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserLicense"
+      },
+      "description": "Stores per-user access control, 15-day free trial status, and renewal dates controlled solely by the Master Developer."
+    },
+    "/appConfig/{configId}": {
+      "schema": {
+        "$ref": "#/entities/AppConfig"
+      },
+      "description": "Stores global Developer contact config (developer document) editable only by the Master Developer."
     }
   }
 }

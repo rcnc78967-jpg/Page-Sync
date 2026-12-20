@@ -6,6 +6,7 @@ import {
   Clock3D,
   Close3D,
   Dashboard3D,
+  Key3D,
   LivePulse3D,
   Menu3D,
   Reports3D,
@@ -36,8 +37,20 @@ import { PagesView } from './components/PagesView';
 import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { ReportFormModal } from './components/ReportFormModal';
 import { ProfileMenuButton } from './components/ProfileMenuButton';
+import { AccessExpiredScreen } from './components/AccessExpiredScreen';
+import { DeveloperKeyView } from './components/DeveloperKeyView';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { APP_CREATOR, APP_VERSION } from './lib/appVersion';
+import {
+  ensureUserLicense,
+  evaluateLicenseAccess,
+  isMasterDeveloperUser,
+  subscribeAllUserLicenses,
+  subscribeDeveloperConfig,
+  subscribeMyLicense,
+  type DeveloperContactConfig,
+  type UserLicense,
+} from './lib/licenseService';
 import {
   attachAudioUnlockListeners,
   isSoundAlertEnabled,
@@ -112,7 +125,8 @@ type ActiveTab =
   | 'reports'
   | 'interactions'
   | 'pages'
-  | 'privacy';
+  | 'privacy'
+  | 'developer';
 
 const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
 const LIVE_SYNC_INTERVAL_MS = 20000;
@@ -204,6 +218,21 @@ function WorkspaceShell() {
   const [chatBotsLoaded, setChatBotsLoaded] = useState(false);
   const [firestoreError, setFirestoreError] = useState<Error | null>(null);
   const [seeding, setSeeding] = useState(false);
+
+  // License / 15-day free trial & Master Developer state
+  const isMasterDeveloper = isMasterDeveloperUser(user);
+  const [myLicense, setMyLicense] = useState<UserLicense | null>(null);
+  const [licenseLoading, setLicenseLoading] = useState(true);
+  const [licenseError, setLicenseError] = useState<Error | null>(null);
+  const [licenseRefreshing, setLicenseRefreshing] = useState(false);
+  const [licenseNowMs, setLicenseNowMs] = useState(() => Date.now());
+  const [developerConfig, setDeveloperConfig] = useState<DeveloperContactConfig | null>(null);
+  const [allLicenses, setAllLicenses] = useState<UserLicense[]>([]);
+  const [allLicensesLoading, setAllLicensesLoading] = useState(false);
+  const [allLicensesError, setAllLicensesError] = useState<Error | null>(null);
+
+  const licenseEvaluation = evaluateLicenseAccess(myLicense, isMasterDeveloper, licenseNowMs);
+  const hasWorkspaceAccess = isMasterDeveloper || (!licenseLoading && licenseEvaluation.allowed);
 
   // Facebook OAuth & Sync state
   const [fbStatus, setFbStatus] = useState<FacebookAuthStatus | null>(null);
@@ -309,8 +338,100 @@ function WorkspaceShell() {
     throw firestoreError;
   }
 
+  // Periodically tick license clock so an open tab locks automatically when trial expires
   useEffect(() => {
-    if (!authReady || !uid) {
+    const id = window.setInterval(() => setLicenseNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Ensure license record exists and subscribe in real-time to own license & Telegram config
+  useEffect(() => {
+    if (!authReady || !user || !uid) {
+      setMyLicense(null);
+      setLicenseLoading(false);
+      setLicenseError(null);
+      setDeveloperConfig(null);
+      setAllLicenses([]);
+      setAllLicensesLoading(false);
+      setAllLicensesError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLicenseLoading(true);
+    setLicenseError(null);
+
+    void ensureUserLicense(user)
+      .then((lic) => {
+        if (cancelled) return;
+        setMyLicense(lic);
+        setLicenseLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLicenseError(err instanceof Error ? err : new Error(String(err)));
+        setLicenseLoading(false);
+      });
+
+    const unsubMyLicense = subscribeMyLicense(
+      uid,
+      (lic) => {
+        if (lic) {
+          setMyLicense(lic);
+          setLicenseLoading(false);
+        }
+      },
+      (err) => {
+        setLicenseError(err);
+        setLicenseLoading(false);
+      },
+    );
+
+    const unsubDevConfig = subscribeDeveloperConfig(
+      (cfg) => setDeveloperConfig(cfg),
+      () => undefined,
+    );
+
+    return () => {
+      cancelled = true;
+      unsubMyLicense();
+      unsubDevConfig();
+    };
+  }, [authReady, user, uid]);
+
+  // Master Developer ONLY: live list of all user licenses
+  useEffect(() => {
+    if (!authReady || !uid || !isMasterDeveloper) {
+      setAllLicenses([]);
+      setAllLicensesLoading(false);
+      setAllLicensesError(null);
+      return;
+    }
+
+    setAllLicensesLoading(true);
+    setAllLicensesError(null);
+    const unsubAll = subscribeAllUserLicenses(
+      (items) => {
+        setAllLicenses(items);
+        setAllLicensesLoading(false);
+      },
+      (err) => {
+        setAllLicensesError(err);
+        setAllLicensesLoading(false);
+      },
+    );
+    return unsubAll;
+  }, [authReady, uid, isMasterDeveloper]);
+
+  // Guard developer tab if signed-in user is not Master Developer
+  useEffect(() => {
+    if (activeTab === 'developer' && !isMasterDeveloper) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, isMasterDeveloper]);
+
+  useEffect(() => {
+    if (!authReady || !uid || !hasWorkspaceAccess) {
       setPages([]);
       setReports([]);
       setInteractions([]);
@@ -390,7 +511,7 @@ function WorkspaceShell() {
       unsubMissedAlerts();
       unsubChatBots();
     };
-  }, [authReady, uid]);
+  }, [authReady, uid, hasWorkspaceAccess]);
 
   // Instant voice/chime notification when a genuinely new first incoming Chat arrives
   useEffect(() => {
@@ -1079,8 +1200,85 @@ function WorkspaceShell() {
     return <LoginScreen />;
   }
 
+  const handleRefreshLicense = async () => {
+    setLicenseRefreshing(true);
+    setLicenseError(null);
+    setLicenseNowMs(Date.now());
+    try {
+      const lic = await ensureUserLicense(user);
+      setMyLicense(lic);
+    } catch (err) {
+      setLicenseError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setLicenseRefreshing(false);
+    }
+  };
+
+  if (!isMasterDeveloper && licenseLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="text-sm text-slate-600">កំពុងពិនិត្យសុពលភាពគណនី...</div>
+      </div>
+    );
+  }
+
+  if (!isMasterDeveloper && licenseError && !myLicense) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-3 shadow-sm">
+          <h2 className="text-base font-bold text-slate-900">មិនអាចពិនិត្យសុពលភាពគណនីបានទេ</h2>
+          <p className="text-xs text-slate-600 break-words">{licenseError.message}</p>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void handleRefreshLicense()}
+              disabled={licenseRefreshing}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-60"
+            >
+              {licenseRefreshing ? 'កំពុងព្យាយាម...' : 'ព្យាយាមម្ដងទៀត'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+            >
+              ចាកចេញ
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isMasterDeveloper && !licenseEvaluation.allowed) {
+    return (
+      <AccessExpiredScreen
+        email={user.email ?? ''}
+        displayName={user.displayName}
+        license={myLicense}
+        evaluation={licenseEvaluation}
+        developerConfig={developerConfig}
+        refreshing={licenseRefreshing}
+        signingOut={signingOut}
+        onRefresh={handleRefreshLicense}
+        onSignOut={async () => {
+          setSigningOut(true);
+          try {
+            await signOutUser();
+          } finally {
+            setSigningOut(false);
+          }
+        }}
+      />
+    );
+  }
+
+  const visibleNavItems = isMasterDeveloper
+    ? [...NAV_ITEMS, { id: 'developer' as ActiveTab, label: 'Key Developer', icon: Key3D }]
+    : NAV_ITEMS;
+
   const loadingData = !pagesLoaded || !reportsLoaded || !interactionsLoaded;
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? '';
+  const activeNavLabel = visibleNavItems.find((n) => n.id === activeTab)?.label ?? '';
 
   const handleOpenLogReport = (pageId?: string, date?: string) => {
     if (pages.length === 0) {
@@ -1429,9 +1627,10 @@ function WorkspaceShell() {
         </div>
 
         <nav className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1" aria-label="ការរុករកចម្បង">
-          {NAV_ITEMS.map((item, idx) => {
+          {visibleNavItems.map((item, idx) => {
             const Icon3D = item.icon;
             const isActive = activeTab === item.id;
+            const isDevItem = item.id === 'developer';
             return (
               <button
                 key={item.id}
@@ -1442,9 +1641,13 @@ function WorkspaceShell() {
                 }}
                 style={{ ['--stagger' as string]: idx }}
                 className={`animate-row-in w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium rounded-xl text-left ${
-                  isActive
-                    ? 'bg-blue-50 text-blue-700 shadow-2xs border border-blue-200/70'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
+                  isDevItem
+                    ? isActive
+                      ? 'bg-amber-50 text-amber-900 shadow-2xs border border-amber-300'
+                      : 'text-amber-800 bg-amber-50/50 hover:bg-amber-50 border border-amber-200/70 mt-2'
+                    : isActive
+                      ? 'bg-blue-50 text-blue-700 shadow-2xs border border-blue-200/70'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
                 }`}
               >
                 <Icon3D className="w-5 h-5 shrink-0" />
@@ -1798,6 +2001,12 @@ function WorkspaceShell() {
               }}
               soundAlertEnabled={soundAlertEnabled}
               onToggleSoundAlert={handleToggleSoundAlert}
+              userEmail={user.email ?? ''}
+              isMasterDeveloper={isMasterDeveloper}
+              license={myLicense}
+              licenseEvaluation={licenseEvaluation}
+              developerConfig={developerConfig}
+              onOpenDeveloperKey={() => setActiveTab('developer')}
               onEditPage={(page) => setPageModalState({ isOpen: true, editingPage: page })}
               onToggleActive={(page) => togglePageActive(page.id, !page.isActive)}
               onRequestDeletePage={(page) => setDeleteTarget({ kind: 'page', page })}
@@ -1807,6 +2016,16 @@ function WorkspaceShell() {
           )}
 
           {activeTab === 'privacy' && <PrivacyPolicyView />}
+
+          {activeTab === 'developer' && isMasterDeveloper && (
+            <DeveloperKeyView
+              developerUid={uid}
+              licenses={allLicenses}
+              loading={allLicensesLoading}
+              error={allLicensesError}
+              developerConfig={developerConfig}
+            />
+          )}
         </main>
       </div>
 

@@ -1,16 +1,28 @@
 import type { CSSProperties } from 'react';
 import {
   Check3D,
+  Copy3D,
   Edit3D,
   FilePlus3D,
+  Key3D,
   Link3D,
   Pause3D,
+  Telegram3D,
   Trash3D,
   Users3D,
   Volume3D,
 } from './Icons3D';
+import { useState } from 'react';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
+import { APP_CONTACT_EMAIL, APP_CREATOR, APP_NAME } from '../lib/appVersion';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
+import {
+  FREE_TRIAL_DAYS,
+  formatLicenseDate,
+  type DeveloperContactConfig,
+  type LicenseEvaluation,
+  type UserLicense,
+} from '../lib/licenseService';
 import type {
   FacebookAccountInfo,
   FacebookAuthStatus,
@@ -39,6 +51,12 @@ interface PagesViewProps {
   onToggleAutoSync: (page: FacebookPage) => Promise<void>;
   soundAlertEnabled: boolean;
   onToggleSoundAlert: () => Promise<void>;
+  userEmail: string;
+  isMasterDeveloper: boolean;
+  license: UserLicense | null;
+  licenseEvaluation: LicenseEvaluation;
+  developerConfig: DeveloperContactConfig | null;
+  onOpenDeveloperKey: () => void;
   onEditPage: (page: FacebookPage) => void;
   onToggleActive: (page: FacebookPage) => Promise<void>;
   onRequestDeletePage: (page: FacebookPage) => void;
@@ -66,6 +84,12 @@ export function PagesView({
   onToggleAutoSync,
   soundAlertEnabled,
   onToggleSoundAlert,
+  userEmail,
+  isMasterDeveloper,
+  license,
+  licenseEvaluation,
+  developerConfig,
+  onOpenDeveloperKey,
   onEditPage,
   onToggleActive,
   onRequestDeletePage,
@@ -73,6 +97,21 @@ export function PagesView({
   onInspectPageInteractions,
 }: PagesViewProps) {
   const today = getTodayDateString();
+  const [copiedEmail, setCopiedEmail] = useState(false);
+
+  const telegramUrl = developerConfig?.telegramUrl?.trim() ?? '';
+  const telegramHandle = developerConfig?.telegramHandle?.trim() ?? '';
+  const supportNote = developerConfig?.supportNote?.trim() ?? '';
+
+  const handleCopyUserEmail = async () => {
+    try {
+      await navigator.clipboard.writeText(userEmail);
+      setCopiedEmail(true);
+      window.setTimeout(() => setCopiedEmail(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   if (loading) {
     return (
@@ -153,9 +192,119 @@ export function PagesView({
         </button>
       </div>
 
+      {/* License Status & Telegram Developer Contact Card */}
+      <div
+        className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
+        style={{ '--stagger': 2 } as CSSProperties}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <Telegram3D className="w-10 h-10 shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                  សុពលភាពគណនី & ទំនាក់ទំនង Developer
+                </h2>
+                {isMasterDeveloper ? (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                    Master Developer
+                  </span>
+                ) : licenseEvaluation.reason === 'trial' ? (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                    សាកល្បង Free {FREE_TRIAL_DAYS} ថ្ងៃ ({licenseEvaluation.remainingDays} ថ្ងៃទៀត)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    សកម្ម ({licenseEvaluation.remainingDays} ថ្ងៃទៀត)
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {isMasterDeveloper
+                  ? 'អ្នកជា Master Admin អាចគ្រប់គ្រងសិទ្ធិអ្នកប្រើប្រាស់ និងកំណត់តំណ Telegram Developer បានផ្ទាល់។'
+                  : 'ត្រូវការបន្តសុពលភាព ឬជំនួយបច្ចេកទេស? សូមផ្ញើ Gmail ខាងក្រោមទៅកាន់ Telegram Developer។'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isMasterDeveloper && (
+              <button
+                type="button"
+                onClick={onOpenDeveloperKey}
+                className="btn-animated inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 whitespace-nowrap cursor-pointer"
+              >
+                <Key3D className="w-4 h-4 shrink-0" />
+                <span>បើក Key Developer</span>
+              </button>
+            )}
+            {telegramUrl ? (
+              <a
+                href={telegramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-animated inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 shadow-xs whitespace-nowrap"
+              >
+                <Telegram3D className="w-4 h-4 shrink-0" />
+                <span>
+                  ទំនាក់ទំនង Telegram Developer
+                  {telegramHandle ? ` (${telegramHandle})` : ''}
+                </span>
+              </a>
+            ) : (
+              <a
+                href={`mailto:${APP_CONTACT_EMAIL}?subject=${encodeURIComponent(
+                  `ស្នើសុំបន្តសុពលភាព ${APP_NAME} - ${userEmail}`,
+                )}`}
+                className="btn-animated inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 whitespace-nowrap"
+              >
+                <Telegram3D className="w-4 h-4 shrink-0" />
+                <span>ទំនាក់ទំនង Developer ({APP_CONTACT_EMAIL})</span>
+              </a>
+            )}
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-slate-500">Gmail គណនីនេះ៖</span>
+            <span className="font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-md px-2 py-0.5 select-all">
+              {userEmail}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleCopyUserEmail()}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600 cursor-pointer"
+            >
+              <Copy3D className="w-3 h-3" />
+              <span>{copiedEmail ? 'បានចម្លង' : 'ចម្លង'}</span>
+            </button>
+          </div>
+          {!isMasterDeveloper && license && (
+            <div className="text-slate-500">
+              ផុតសុពលភាពថ្ងៃទី:{' '}
+              <strong className="font-mono text-slate-800">
+                {formatLicenseDate(license.expiresAtMs)}
+              </strong>
+            </div>
+          )}
+        </div>
+
+        {supportNote && (
+          <div className="rounded-lg bg-sky-50/70 border border-sky-200/70 px-3.5 py-2.5 text-xs text-sky-900">
+            {supportNote}
+          </div>
+        )}
+        {!telegramUrl && !isMasterDeveloper && (
+          <div className="text-[11px] text-slate-400">
+            តំណ Telegram Developer មិនទាន់បានកំណត់នៅឡើយទេ — អាចទំនាក់ទំនង {APP_CREATOR} តាម Gmail {APP_CONTACT_EMAIL}។
+          </div>
+        )}
+      </div>
+
       <div
         className="animate-card-in flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-        style={{ '--stagger': 2 } as CSSProperties}
+        style={{ '--stagger': 3 } as CSSProperties}
       >
         <div>
           <h2 className="text-base font-semibold text-slate-900">

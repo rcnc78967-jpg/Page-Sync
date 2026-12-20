@@ -1004,3 +1004,42 @@ export function Shield3D({ className = 'w-5 h-5' }: Icon3DProps) {
     </BaseTile3D>
   );
 }
+
+export function Key3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="amber" className={className}>
+      {({ fgId, accentId }) => (
+        <>
+          <circle cx="15.5" cy="20" r="5.6" fill={`url(#${fgId})`} />
+          <circle cx="15.5" cy="20" r="2.2" fill="#B45309" />
+          <path
+            d="M20.2 18.4H30.2C30.8 18.4 31.2 18.8 31.2 19.4V20.6C31.2 21.2 30.8 21.6 30.2 21.6H28.8V24.2C28.8 24.8 28.4 25.2 27.8 25.2H26.4C25.8 25.2 25.4 24.8 25.4 24.2V21.6H24.2V23.4C24.2 24 23.8 24.4 23.2 24.4H22.2C21.6 24.4 21.2 24 21.2 23.4V21.6H20.2V18.4Z"
+            fill={`url(#${accentId})`}
+          />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}
+
+export function Telegram3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="sky" className={className}>
+      {({ fgId, accentId }) => (
+        <>
+          <path
+            d="M29.4 12.1L26.2 27.7C25.9 28.9 25.1 29.2 24 28.6L18.4 24.4L15.7 27C15.4 27.3 15.1 27.6 14.5 27.6L14.9 21.9L25.3 12.5C25.8 12.1 25.2 11.9 24.6 12.3L11.8 20.4L6.3 18.7C5.1 18.3 5.1 17.5 6.6 16.9L27.9 10.6C28.9 10.3 29.7 10.9 29.4 12.1Z"
+            fill={`url(#${fgId})`}
+            transform="translate(2.5 1) scale(0.88)"
+          />
+          <path
+            d="M15.4 22.1L24.5 13.7L17.9 24.2L15.4 22.1Z"
+            fill={`url(#${accentId})`}
+            opacity="0.65"
+            transform="translate(2.5 1) scale(0.88)"
+          />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}
