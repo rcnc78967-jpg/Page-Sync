@@ -125,10 +125,36 @@ export function ChatBotsView({
   const [delayUnits, setDelayUnits] = useState<Record<string, 'sec' | 'min'>>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [stepErrors, setStepErrors] = useState<Record<string, string>>({});
+  const [stepSuccess, setStepSuccess] = useState<Record<string, string>>({});
   const [activeEmojiStepId, setActiveEmojiStepId] = useState<string | null>(null);
   const [processingStepId, setProcessingStepId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [cloudinaryReady, setCloudinaryReady] = useState<boolean | null>(null);
+
+  const setOneStepError = (stepId: string, message: string | null) => {
+    setStepErrors((prev) => {
+      if (!message) {
+        if (!(stepId in prev)) return prev;
+        const next = { ...prev };
+        delete next[stepId];
+        return next;
+      }
+      return { ...prev, [stepId]: message };
+    });
+  };
+
+  const setOneStepSuccess = (stepId: string, message: string | null) => {
+    setStepSuccess((prev) => {
+      if (!message) {
+        if (!(stepId in prev)) return prev;
+        const next = { ...prev };
+        delete next[stepId];
+        return next;
+      }
+      return { ...prev, [stepId]: message };
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -212,6 +238,8 @@ export function ChatBotsView({
     setForm(next);
     setDelayUnits(initDelayUnits(next.steps));
     setFormError(null);
+    setStepErrors({});
+    setStepSuccess({});
     setActiveEmojiStepId(null);
     setUploadProgress(0);
     setModalOpen(true);
@@ -225,6 +253,8 @@ export function ChatBotsView({
     setForm(next);
     setDelayUnits(initDelayUnits(next.steps));
     setFormError(null);
+    setStepErrors({});
+    setStepSuccess({});
     setActiveEmojiStepId(null);
     setUploadProgress(0);
     setModalOpen(true);
@@ -236,6 +266,8 @@ export function ChatBotsView({
     setModalOpen(false);
     setEditingBot(null);
     setFormError(null);
+    setStepErrors({});
+    setStepSuccess({});
     setActiveEmojiStepId(null);
   };
 
@@ -332,6 +364,8 @@ export function ChatBotsView({
     setProcessingStepId(stepId);
     setUploadProgress(0);
     setFormError(null);
+    setOneStepError(stepId, null);
+    setOneStepSuccess(stepId, null);
     try {
       if (cloudinaryReady) {
         const uploaded = await uploadMediaToCloudinary({
@@ -346,6 +380,7 @@ export function ChatBotsView({
           url: uploaded.url,
           name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
         }));
+        setOneStepSuccess(stepId, 'បាន Upload រូបភាពទៅ Cloudinary រួចរាល់');
       } else {
         const dataUrl = await compressImageToDataUrl(file);
         updateStep(stepId, (s) => ({
@@ -356,7 +391,9 @@ export function ChatBotsView({
         }));
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'មិនអាចរៀបចំរូបភាពបានទេ។');
+      const msg = err instanceof Error ? err.message : 'មិនអាចរៀបចំរូបភាពបានទេ។';
+      setOneStepError(stepId, msg);
+      setFormError(msg);
     } finally {
       setProcessingStepId(null);
       setUploadProgress(0);
@@ -370,6 +407,8 @@ export function ChatBotsView({
     setProcessingStepId(stepId);
     setUploadProgress(0);
     setFormError(null);
+    setOneStepError(stepId, null);
+    setOneStepSuccess(stepId, null);
     try {
       if (cloudinaryReady) {
         const uploaded = await uploadMediaToCloudinary({
@@ -384,6 +423,7 @@ export function ChatBotsView({
           url: uploaded.url,
           name: file.name.slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
         }));
+        setOneStepSuccess(stepId, 'បាន Upload សំឡេងទៅ Cloudinary រួចរាល់');
       } else {
         const dataUrl = await readAudioFileToDataUrl(file);
         updateStep(stepId, (s) => ({
@@ -394,7 +434,9 @@ export function ChatBotsView({
         }));
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'មិនអាចរៀបចំឯកសារសំឡេងបានទេ។');
+      const msg = err instanceof Error ? err.message : 'មិនអាចរៀបចំឯកសារសំឡេងបានទេ។';
+      setOneStepError(stepId, msg);
+      setFormError(msg);
     } finally {
       setProcessingStepId(null);
       setUploadProgress(0);
@@ -405,10 +447,13 @@ export function ChatBotsView({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setOneStepError(stepId, null);
+    setOneStepSuccess(stepId, null);
     if (!cloudinaryReady) {
-      setFormError(
-        'សូមកំណត់ CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY និង CLOUDINARY_API_SECRET ក្នុង Secrets / Vercel ជាមុនសិន ដើម្បី Upload វីដេអូផ្ទាល់។',
-      );
+      const msg =
+        'សូមកំណត់ CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY និង CLOUDINARY_API_SECRET ក្នុង Secrets / Vercel ជាមុនសិន ដើម្បី Upload វីដេអូផ្ទាល់។';
+      setOneStepError(stepId, msg);
+      setFormError(msg);
       return;
     }
     setProcessingStepId(stepId);
@@ -427,8 +472,11 @@ export function ChatBotsView({
         url: uploaded.url,
         name: s.name || file.name.replace(/\.[^.]+$/, '').slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
       }));
+      setOneStepSuccess(stepId, 'បាន Upload វីដេអូជោគជ័យ! Link https:// ត្រូវបានបំពេញដោយស្វ័យប្រវត្តិ');
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'មិនអាច Upload វីដេអូទៅ Cloudinary បានទេ។');
+      const msg = err instanceof Error ? err.message : 'មិនអាច Upload វីដេអូទៅ Cloudinary បានទេ។';
+      setOneStepError(stepId, msg);
+      setFormError(msg);
     } finally {
       setProcessingStepId(null);
       setUploadProgress(0);
@@ -473,6 +521,8 @@ export function ChatBotsView({
         if (blob.size === 0) return;
         setProcessingStepId(targetId);
         setUploadProgress(0);
+        setOneStepError(targetId, null);
+        setOneStepSuccess(targetId, null);
         try {
           const ext = rawMime.includes('mp4') ? 'm4a' : rawMime.includes('ogg') ? 'ogg' : 'webm';
           const fileName = `voice_${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.${ext}`;
@@ -489,6 +539,7 @@ export function ChatBotsView({
               url: uploaded.url,
               name: fileName,
             }));
+            setOneStepSuccess(targetId, 'បាន Upload សំឡេងថតទៅ Cloudinary រួចរាល់');
           } else {
             const dataUrl = await readAudioFileToDataUrl(blob, rawMime);
             updateStep(targetId, (s) => ({
@@ -499,7 +550,9 @@ export function ChatBotsView({
             }));
           }
         } catch (err) {
-          setFormError(err instanceof Error ? err.message : 'មិនអាចរក្សាទុកសំឡេងថតបានទេ។');
+          const msg = err instanceof Error ? err.message : 'មិនអាចរក្សាទុកសំឡេងថតបានទេ។';
+          setOneStepError(targetId, msg);
+          setFormError(msg);
         } finally {
           setProcessingStepId(null);
           setUploadProgress(0);
@@ -1578,6 +1631,19 @@ export function ChatBotsView({
                             </p>
                           </div>
                         )}
+
+                        {stepErrors[step.id] && (
+                          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2 flex items-start gap-2">
+                            <Alert3D className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span className="break-words">{stepErrors[step.id]}</span>
+                          </div>
+                        )}
+                        {stepSuccess[step.id] && !stepErrors[step.id] && (
+                          <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-start gap-2">
+                            <Check3D className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span className="break-words">{stepSuccess[step.id]}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -1651,6 +1717,14 @@ export function ChatBotsView({
                 </div>
               </div>
             </div>
+
+            {/* Always-visible error bar above footer when scrolled */}
+            {formError && (
+              <div className="px-5 py-2 border-t border-red-200 bg-red-50 text-xs text-red-700 flex items-center gap-2">
+                <Alert3D className="w-4 h-4 shrink-0" />
+                <span className="break-words">{formError}</span>
+              </div>
+            )}
 
             {/* Footer */}
             <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">

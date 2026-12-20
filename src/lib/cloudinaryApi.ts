@@ -49,7 +49,12 @@ export async function fetchCloudinaryStatus(): Promise<boolean> {
   }
 }
 
-function validateFileBeforeUpload(file: File | Blob, kind: CloudinaryUploadKind): void {
+function hasAllowedExtension(filename: string, allowedExts: string[]): boolean {
+  const lower = (filename || '').toLowerCase();
+  return allowedExts.some((ext) => lower.endsWith(ext));
+}
+
+function validateFileBeforeUpload(file: File | Blob, filename: string, kind: CloudinaryUploadKind): void {
   const mime = (file.type || '').split(';')[0].trim().toLowerCase();
   const maxBytes = kind === 'image' ? CLOUDINARY_MAX_IMAGE_BYTES : CLOUDINARY_MAX_MEDIA_BYTES;
 
@@ -64,13 +69,32 @@ function validateFileBeforeUpload(file: File | Blob, kind: CloudinaryUploadKind)
     );
   }
 
-  if (kind === 'image' && mime && !IMAGE_MIMES.has(mime)) {
+  if (
+    kind === 'image' &&
+    mime &&
+    mime !== 'application/octet-stream' &&
+    !IMAGE_MIMES.has(mime) &&
+    !hasAllowedExtension(filename, ['.jpg', '.jpeg', '.png', '.webp', '.gif'])
+  ) {
     throw new Error('គាំទ្រតែរូបភាព JPG, PNG, WebP ឬ GIF ប៉ុណ្ណោះ។');
   }
-  if (kind === 'video' && mime && !VIDEO_MIMES.has(mime)) {
+  if (
+    kind === 'video' &&
+    mime &&
+    mime !== 'application/octet-stream' &&
+    !VIDEO_MIMES.has(mime) &&
+    !hasAllowedExtension(filename, ['.mp4', '.webm', '.mov', '.m4v'])
+  ) {
     throw new Error('គាំទ្រតែវីដេអូ MP4, WebM ឬ MOV ប៉ុណ្ណោះ (ណែនាំ MP4 សម្រាប់ Messenger)។');
   }
-  if (kind === 'audio' && mime && !AUDIO_MIMES.has(mime) && mime !== 'video/webm') {
+  if (
+    kind === 'audio' &&
+    mime &&
+    mime !== 'application/octet-stream' &&
+    !AUDIO_MIMES.has(mime) &&
+    mime !== 'video/webm' &&
+    !hasAllowedExtension(filename, ['.mp3', '.m4a', '.ogg', '.webm', '.wav', '.aac'])
+  ) {
     throw new Error('គាំទ្រតែឯកសារសំឡេង MP3, M4A, OGG, WebM, WAV ឬ AAC ប៉ុណ្ណោះ។');
   }
 }
@@ -86,13 +110,13 @@ function normalizeCloudinaryDeliveryUrl(
   } catch {
     throw new Error('Link ទទួលបានពី Cloudinary មិនត្រឹមត្រូវទេ។');
   }
-  const expectedPrefix = `/${encodeURIComponent(cloudName)}/`;
+  const expectedPrefix = `/${encodeURIComponent(cloudName.trim())}/`.toLowerCase();
   if (
     parsed.protocol !== 'https:' ||
-    parsed.hostname !== 'res.cloudinary.com' ||
-    !parsed.pathname.startsWith(expectedPrefix)
+    parsed.hostname.toLowerCase() !== 'res.cloudinary.com' ||
+    !parsed.pathname.toLowerCase().startsWith(expectedPrefix)
   ) {
-    throw new Error('Link ទទួលបានពី Cloudinary មិនមានសុវត្ថិភាព។');
+    throw new Error('Link ទទួលបានពី Cloudinary មិនត្រូវគ្នានឹង CLOUDINARY_CLOUD_NAME ទេ។');
   }
 
   // Convert browser-recorded .webm audio to .mp3 via Cloudinary delivery URL for broad Messenger/iOS compatibility
@@ -110,7 +134,7 @@ export async function uploadMediaToCloudinary(params: {
   onProgress?: (percent: number) => void;
 }): Promise<CloudinaryUploadResult> {
   const { file, filename, kind, onProgress } = params;
-  validateFileBeforeUpload(file, kind);
+  validateFileBeforeUpload(file, filename, kind);
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -180,11 +204,28 @@ export async function uploadMediaToCloudinary(params: {
         resolve(json);
       } else {
         const errObj = json['error'] as { message?: string } | undefined;
-        reject(
-          new Error(
-            errObj?.message || `Upload ទៅ Cloudinary បរាជ័យ (HTTP ${xhr.status})។`,
-          ),
-        );
+        const rawMsg = errObj?.message || `Upload ទៅ Cloudinary បរាជ័យ (HTTP ${xhr.status})។`;
+        if (/invalid signature/i.test(rawMsg)) {
+          reject(
+            new Error(
+              'CLOUDINARY_API_SECRET មិនត្រូវគ្នាជាមួយ API Key ទេ (Invalid Signature) — សូមពិនិត្យតម្លៃ Secret ក្នុង Settings > Secrets និង Vercel ឡើងវិញ។',
+            ),
+          );
+        } else if (/unknown api key|invalid api/i.test(rawMsg)) {
+          reject(
+            new Error(
+              'CLOUDINARY_API_KEY មិនត្រឹមត្រូវទេ — សូមពិនិត្យ API Key ក្នុង Cloudinary Dashboard។',
+            ),
+          );
+        } else if (/cloud_name/i.test(rawMsg)) {
+          reject(
+            new Error(
+              'CLOUDINARY_CLOUD_NAME មិនត្រឹមត្រូវទេ — សូមប្រើ Cloud Name (ឧ. dorqcfef)។',
+            ),
+          );
+        } else {
+          reject(new Error(rawMsg));
+        }
       }
     };
 
