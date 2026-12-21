@@ -117,7 +117,7 @@ export function PageInteractionsModal({
   const daysToSync = dateRange === '1d' ? 2 : getDaysCountForRange(dateRange);
 
   useEffect(() => {
-    if (!page || !fbConnected || !page.fbPageId || !onAutoSyncPageRange) return;
+    if (!page || !onAutoSyncPageRange) return;
     onAutoSyncPageRange(page, daysToSync);
   }, [page, fbConnected, daysToSync, onAutoSyncPageRange]);
 

@@ -121,7 +121,6 @@ export function AutoResponderReportView({
   const activeRangeLabel = RANGE_OPTIONS.find((r) => r.key === dateRange)?.label ?? '';
 
   useEffect(() => {
-    if (!fbConnected || !hasLinkedFbPages) return;
     onAutoSyncRange(syncDays, selectedPageId !== 'all' ? selectedPageId : undefined);
   }, [fbConnected, hasLinkedFbPages, syncDays, selectedPageId, onAutoSyncRange]);
 

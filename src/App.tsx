@@ -216,6 +216,7 @@ function WorkspaceShell() {
   const [interactionsLoaded, setInteractionsLoaded] = useState(false);
   const [missedAlertsLoaded, setMissedAlertsLoaded] = useState(false);
   const [chatBotsLoaded, setChatBotsLoaded] = useState(false);
+  const [loadedRangeDays, setLoadedRangeDays] = useState<number>(1);
   const [firestoreError, setFirestoreError] = useState<Error | null>(null);
   const [seeding, setSeeding] = useState(false);
 
@@ -442,6 +443,7 @@ function WorkspaceShell() {
       setInteractionsLoaded(false);
       setMissedAlertsLoaded(false);
       setChatBotsLoaded(false);
+      setLoadedRangeDays(1);
       setLastLiveSyncAt(null);
       lastLiveSyncMsRef.current = 0;
       deletedInteractionIdsRef.current = new Set();
@@ -477,24 +479,6 @@ function WorkspaceShell() {
       (err) => setFirestoreError(err),
     );
 
-    const unsubInteractions = subscribePageInteractions(
-      uid,
-      (nextInteractions) => {
-        setInteractions(nextInteractions);
-        setInteractionsLoaded(true);
-      },
-      (err) => setFirestoreError(err),
-    );
-
-    const unsubMissedAlerts = subscribeMissedSlaAlerts(
-      uid,
-      (nextAlerts) => {
-        setMissedAlerts(nextAlerts);
-        setMissedAlertsLoaded(true);
-      },
-      (err) => setFirestoreError(err),
-    );
-
     const unsubChatBots = subscribeChatBots(
       uid,
       (nextBots) => {
@@ -507,11 +491,46 @@ function WorkspaceShell() {
     return () => {
       unsubPages();
       unsubReports();
-      unsubInteractions();
-      unsubMissedAlerts();
       unsubChatBots();
     };
   }, [authReady, uid, hasWorkspaceAccess]);
+
+  // Separate dynamic-window listeners for pageInteractions & missedSlaAlerts (default 1 day)
+  // so expanding to 7d/14d/30d/month never re-reads pages, dailyReports, or chatBots.
+  useEffect(() => {
+    if (!authReady || !uid || !hasWorkspaceAccess) {
+      return;
+    }
+
+    const effectiveDays = Math.max(1, Math.min(31, loadedRangeDays));
+    const minDate = getDateDaysAgo(effectiveDays - 1);
+    const windowOptions = { minDate, rangeDays: effectiveDays };
+
+    const unsubInteractions = subscribePageInteractions(
+      uid,
+      windowOptions,
+      (nextInteractions) => {
+        setInteractions(nextInteractions);
+        setInteractionsLoaded(true);
+      },
+      (err) => setFirestoreError(err),
+    );
+
+    const unsubMissedAlerts = subscribeMissedSlaAlerts(
+      uid,
+      windowOptions,
+      (nextAlerts) => {
+        setMissedAlerts(nextAlerts);
+        setMissedAlertsLoaded(true);
+      },
+      (err) => setFirestoreError(err),
+    );
+
+    return () => {
+      unsubInteractions();
+      unsubMissedAlerts();
+    };
+  }, [authReady, uid, hasWorkspaceAccess, loadedRangeDays]);
 
   // Instant voice/chime notification when a genuinely new first incoming Chat arrives
   useEffect(() => {
@@ -937,8 +956,15 @@ function WorkspaceShell() {
     [uid],
   );
 
+  const expandLoadedRange = useCallback((days: number) => {
+    if (days <= 2) return;
+    const clamped = Math.max(1, Math.min(31, Math.round(days)));
+    setLoadedRangeDays((prev) => (clamped > prev ? clamped : prev));
+  }, []);
+
   const ensureRangeSynced = useCallback(
     (days: number, pageId?: string) => {
+      expandLoadedRange(days);
       if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded || !interactionsLoaded) {
         return;
       }
@@ -973,7 +999,15 @@ function WorkspaceShell() {
       }
       void runSyncForPages(stalePages, days, true);
     },
-    [uid, fbStatus?.connected, pagesLoaded, reportsLoaded, interactionsLoaded, runSyncForPages],
+    [
+      expandLoadedRange,
+      uid,
+      fbStatus?.connected,
+      pagesLoaded,
+      reportsLoaded,
+      interactionsLoaded,
+      runSyncForPages,
+    ],
   );
 
   const autoSyncPagesKey = pages
@@ -1472,11 +1506,13 @@ function WorkspaceShell() {
   };
 
   const handleSyncNow = async (days: number) => {
+    expandLoadedRange(days);
     const linked = pages.filter((p) => p.isActive && Boolean(p.fbPageId));
     await runSyncForPages(linked, days, false, false);
   };
 
   const handleSyncSinglePage = async (page: FacebookPage, days: number) => {
+    expandLoadedRange(days);
     if (!page.fbPageId) return;
     await runSyncForPages([page], days, false, false);
   };

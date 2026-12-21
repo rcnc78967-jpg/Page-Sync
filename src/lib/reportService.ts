@@ -13,6 +13,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -137,74 +138,175 @@ export function subscribeDailyReports(
   );
 }
 
+export interface DateWindowOptions {
+  minDate: string;
+  rangeDays: number;
+}
+
+function getLimitForRangeDays(rangeDays: number): number {
+  if (rangeDays <= 1) return 250;
+  if (rangeDays <= 7) return 500;
+  if (rangeDays <= 14) return 750;
+  return 1000;
+}
+
+function isMissingIndexError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code) : '';
+  const message = 'message' in error ? String((error as { message?: unknown }).message) : '';
+  return code === 'failed-precondition' || message.toLowerCase().includes('requires an index');
+}
+
+function mapPageInteractionDoc(id: string, d: DocumentData): PageInteraction {
+  const interactionType = d.interactionType === 'chat' ? 'chat' : 'comment';
+  return {
+    id,
+    ownerId: String(d.ownerId ?? ''),
+    pageId: String(d.pageId ?? ''),
+    fbPageId: String(d.fbPageId ?? ''),
+    pageName: String(d.pageName ?? ''),
+    interactionType,
+    externalId: String(d.externalId ?? ''),
+    actorId: String(d.actorId ?? ''),
+    actorName: String(d.actorName ?? ''),
+    message: String(d.message ?? ''),
+    date: String(d.date ?? ''),
+    occurredAt: String(d.occurredAt ?? ''),
+    permalinkUrl: String(d.permalinkUrl ?? ''),
+    responderId: String(d.responderId ?? ''),
+    responderName: String(d.responderName ?? ''),
+    replyMessage: String(d.replyMessage ?? ''),
+    repliedAt: String(d.repliedAt ?? ''),
+    replyToName: String(d.replyToName ?? ''),
+    mediaType:
+      d.mediaType === 'image' ||
+      d.mediaType === 'video' ||
+      d.mediaType === 'audio' ||
+      d.mediaType === 'sticker' ||
+      d.mediaType === 'file'
+        ? d.mediaType
+        : '',
+    mediaUrl: String(d.mediaUrl ?? ''),
+    mediaPreviewUrl: String(d.mediaPreviewUrl ?? ''),
+    mediaName: String(d.mediaName ?? ''),
+    latestSenderRole:
+      d.latestSenderRole === 'customer' || d.latestSenderRole === 'responder'
+        ? d.latestSenderRole
+        : '',
+    latestSenderName: String(d.latestSenderName ?? ''),
+    createdAt: d.createdAt ?? null,
+    updatedAt: d.updatedAt ?? null,
+  };
+}
+
+function sortPageInteractions(items: PageInteraction[]): PageInteraction[] {
+  items.sort((a, b) => {
+    const aBase = a.occurredAt || a.date;
+    const aLatest = a.repliedAt && a.repliedAt > aBase ? a.repliedAt : aBase;
+    const bBase = b.occurredAt || b.date;
+    const bLatest = b.repliedAt && b.repliedAt > bBase ? b.repliedAt : bBase;
+    const timeCmp = bLatest.localeCompare(aLatest);
+    if (timeCmp !== 0) return timeCmp;
+    return a.actorName.localeCompare(b.actorName, 'km');
+  });
+  return items;
+}
+
+function mapMissedSlaAlertDoc(id: string, d: DocumentData): MissedSlaAlert {
+  const interactionType = d.interactionType === 'chat' ? 'chat' : 'comment';
+  const status: MissedSlaStatus = d.status === 'replied_late' ? 'replied_late' : 'unreplied';
+  return {
+    id,
+    ownerId: String(d.ownerId ?? ''),
+    pageId: String(d.pageId ?? ''),
+    fbPageId: String(d.fbPageId ?? ''),
+    pageName: String(d.pageName ?? ''),
+    interactionId: String(d.interactionId ?? ''),
+    interactionType,
+    externalId: String(d.externalId ?? ''),
+    actorId: String(d.actorId ?? ''),
+    actorName: String(d.actorName ?? ''),
+    message: String(d.message ?? ''),
+    date: String(d.date ?? ''),
+    occurredAt: String(d.occurredAt ?? ''),
+    detectedOverdueAt: String(d.detectedOverdueAt ?? ''),
+    responderId: String(d.responderId ?? ''),
+    responderName: String(d.responderName ?? ''),
+    replyMessage: String(d.replyMessage ?? ''),
+    repliedAt: String(d.repliedAt ?? ''),
+    status,
+    durationMs: Number(d.durationMs ?? 0),
+    permalinkUrl: String(d.permalinkUrl ?? ''),
+    createdAt: d.createdAt ?? null,
+    updatedAt: d.updatedAt ?? null,
+  };
+}
+
+function sortMissedSlaAlerts(items: MissedSlaAlert[]): MissedSlaAlert[] {
+  items.sort((a, b) => {
+    const aTime = a.detectedOverdueAt || a.occurredAt || a.date;
+    const bTime = b.detectedOverdueAt || b.occurredAt || b.date;
+    return bTime.localeCompare(aTime);
+  });
+  return items;
+}
+
 export function subscribePageInteractions(
   uid: string,
+  options: DateWindowOptions,
   onData: (interactions: PageInteraction[]) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const q = query(
+  const maxDocs = getLimitForRangeDays(options.rangeDays);
+  const indexedQuery = query(
     collection(db, INTERACTIONS_COLLECTION),
     where('ownerId', '==', uid),
-    limit(1000),
+    where('date', '>=', options.minDate),
+    limit(maxDocs),
   );
 
-  return onSnapshot(
-    q,
+  let active = true;
+  let fallbackUnsub: Unsubscribe | null = null;
+
+  const primaryUnsub = onSnapshot(
+    indexedQuery,
     (snapshot) => {
-      const items: PageInteraction[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const interactionType = d.interactionType === 'chat' ? 'chat' : 'comment';
-        return {
-          id: docSnap.id,
-          ownerId: String(d.ownerId ?? ''),
-          pageId: String(d.pageId ?? ''),
-          fbPageId: String(d.fbPageId ?? ''),
-          pageName: String(d.pageName ?? ''),
-          interactionType,
-          externalId: String(d.externalId ?? ''),
-          actorId: String(d.actorId ?? ''),
-          actorName: String(d.actorName ?? ''),
-          message: String(d.message ?? ''),
-          date: String(d.date ?? ''),
-          occurredAt: String(d.occurredAt ?? ''),
-          permalinkUrl: String(d.permalinkUrl ?? ''),
-          responderId: String(d.responderId ?? ''),
-          responderName: String(d.responderName ?? ''),
-          replyMessage: String(d.replyMessage ?? ''),
-          repliedAt: String(d.repliedAt ?? ''),
-          replyToName: String(d.replyToName ?? ''),
-          mediaType:
-            d.mediaType === 'image' ||
-            d.mediaType === 'video' ||
-            d.mediaType === 'audio' ||
-            d.mediaType === 'sticker' ||
-            d.mediaType === 'file'
-              ? d.mediaType
-              : '',
-          mediaUrl: String(d.mediaUrl ?? ''),
-          mediaPreviewUrl: String(d.mediaPreviewUrl ?? ''),
-          mediaName: String(d.mediaName ?? ''),
-          latestSenderRole:
-            d.latestSenderRole === 'customer' || d.latestSenderRole === 'responder'
-              ? d.latestSenderRole
-              : '',
-          latestSenderName: String(d.latestSenderName ?? ''),
-          createdAt: d.createdAt ?? null,
-          updatedAt: d.updatedAt ?? null,
-        };
-      });
-      items.sort((a, b) => {
-        const aBase = a.occurredAt || a.date;
-        const aLatest = a.repliedAt && a.repliedAt > aBase ? a.repliedAt : aBase;
-        const bBase = b.occurredAt || b.date;
-        const bLatest = b.repliedAt && b.repliedAt > bBase ? b.repliedAt : bBase;
-        const timeCmp = bLatest.localeCompare(aLatest);
-        if (timeCmp !== 0) return timeCmp;
-        return a.actorName.localeCompare(b.actorName, 'km');
-      });
-      onData(items);
+      const items = snapshot.docs.map((docSnap) =>
+        mapPageInteractionDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+      );
+      onData(sortPageInteractions(items));
     },
     (error) => {
+      if (isMissingIndexError(error) && active) {
+        console.warn(
+          '[Firestore] Missing composite index (ownerId, date) on pageInteractions; falling back to single-field query until index is created.',
+          error,
+        );
+        const fallbackQuery = query(
+          collection(db, INTERACTIONS_COLLECTION),
+          where('ownerId', '==', uid),
+          limit(1000),
+        );
+        fallbackUnsub = onSnapshot(
+          fallbackQuery,
+          (snapshot) => {
+            const items = snapshot.docs
+              .map((docSnap) =>
+                mapPageInteractionDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+              )
+              .filter((item) => !item.date || item.date >= options.minDate);
+            onData(sortPageInteractions(items));
+          },
+          (fallbackError) => {
+            try {
+              handleFirestoreError(fallbackError, OperationType.LIST, INTERACTIONS_COLLECTION);
+            } catch (wrapped) {
+              onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+            }
+          },
+        );
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, INTERACTIONS_COLLECTION);
       } catch (wrapped) {
@@ -212,61 +314,70 @@ export function subscribePageInteractions(
       }
     },
   );
+
+  return () => {
+    active = false;
+    primaryUnsub();
+    if (fallbackUnsub) fallbackUnsub();
+  };
 }
 
 export function subscribeMissedSlaAlerts(
   uid: string,
+  options: DateWindowOptions,
   onData: (alerts: MissedSlaAlert[]) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const q = query(
+  const maxDocs = getLimitForRangeDays(options.rangeDays);
+  const indexedQuery = query(
     collection(db, MISSED_SLA_COLLECTION),
     where('ownerId', '==', uid),
-    limit(1000),
+    where('date', '>=', options.minDate),
+    limit(maxDocs),
   );
 
-  return onSnapshot(
-    q,
+  let active = true;
+  let fallbackUnsub: Unsubscribe | null = null;
+
+  const primaryUnsub = onSnapshot(
+    indexedQuery,
     (snapshot) => {
-      const items: MissedSlaAlert[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const interactionType = d.interactionType === 'chat' ? 'chat' : 'comment';
-        const status: MissedSlaStatus =
-          d.status === 'replied_late' ? 'replied_late' : 'unreplied';
-        return {
-          id: docSnap.id,
-          ownerId: String(d.ownerId ?? ''),
-          pageId: String(d.pageId ?? ''),
-          fbPageId: String(d.fbPageId ?? ''),
-          pageName: String(d.pageName ?? ''),
-          interactionId: String(d.interactionId ?? ''),
-          interactionType,
-          externalId: String(d.externalId ?? ''),
-          actorId: String(d.actorId ?? ''),
-          actorName: String(d.actorName ?? ''),
-          message: String(d.message ?? ''),
-          date: String(d.date ?? ''),
-          occurredAt: String(d.occurredAt ?? ''),
-          detectedOverdueAt: String(d.detectedOverdueAt ?? ''),
-          responderId: String(d.responderId ?? ''),
-          responderName: String(d.responderName ?? ''),
-          replyMessage: String(d.replyMessage ?? ''),
-          repliedAt: String(d.repliedAt ?? ''),
-          status,
-          durationMs: Number(d.durationMs ?? 0),
-          permalinkUrl: String(d.permalinkUrl ?? ''),
-          createdAt: d.createdAt ?? null,
-          updatedAt: d.updatedAt ?? null,
-        };
-      });
-      items.sort((a, b) => {
-        const aTime = a.detectedOverdueAt || a.occurredAt || a.date;
-        const bTime = b.detectedOverdueAt || b.occurredAt || b.date;
-        return bTime.localeCompare(aTime);
-      });
-      onData(items);
+      const items = snapshot.docs.map((docSnap) =>
+        mapMissedSlaAlertDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+      );
+      onData(sortMissedSlaAlerts(items));
     },
     (error) => {
+      if (isMissingIndexError(error) && active) {
+        console.warn(
+          '[Firestore] Missing composite index (ownerId, date) on missedSlaAlerts; falling back to single-field query until index is created.',
+          error,
+        );
+        const fallbackQuery = query(
+          collection(db, MISSED_SLA_COLLECTION),
+          where('ownerId', '==', uid),
+          limit(1000),
+        );
+        fallbackUnsub = onSnapshot(
+          fallbackQuery,
+          (snapshot) => {
+            const items = snapshot.docs
+              .map((docSnap) =>
+                mapMissedSlaAlertDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+              )
+              .filter((item) => !item.date || item.date >= options.minDate);
+            onData(sortMissedSlaAlerts(items));
+          },
+          (fallbackError) => {
+            try {
+              handleFirestoreError(fallbackError, OperationType.LIST, MISSED_SLA_COLLECTION);
+            } catch (wrapped) {
+              onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+            }
+          },
+        );
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, MISSED_SLA_COLLECTION);
       } catch (wrapped) {
@@ -274,6 +385,12 @@ export function subscribeMissedSlaAlerts(
       }
     },
   );
+
+  return () => {
+    active = false;
+    primaryUnsub();
+    if (fallbackUnsub) fallbackUnsub();
+  };
 }
 
 export async function createPage(uid: string, input: FacebookPageInput): Promise<string> {
