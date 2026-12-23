@@ -229,6 +229,12 @@ export function createApiApp() {
   });
   app.use(cookieParser());
 
+  // 0. Health & server clock check (used by license evaluation to avoid client-clock skew)
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, serverTimeMs: Date.now() });
+  });
+
   // 1. OAuth configuration, webhook readiness & connection status
   app.get('/api/auth/status', (req, res) => {
     const { appId, appSecret } = getFacebookCredentials();
