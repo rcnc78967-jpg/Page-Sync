@@ -6,13 +6,16 @@ import {
   FilePlus3D,
   Key3D,
   Link3D,
+  Moon3D,
   Pause3D,
+  Sun3D,
   Telegram3D,
   Trash3D,
   Users3D,
   Volume3D,
 } from './Icons3D';
 import { useState } from 'react';
+import { useTheme } from '../contexts/ThemeContext';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
 import { APP_CONTACT_EMAIL, APP_CREATOR, APP_NAME } from '../lib/appVersion';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
@@ -97,6 +100,7 @@ export function PagesView({
   onInspectPageInteractions,
 }: PagesViewProps) {
   const today = getTodayDateString();
+  const { isDark, toggleTheme } = useTheme();
   const [copiedEmail, setCopiedEmail] = useState(false);
 
   const telegramUrl = developerConfig?.telegramUrl?.trim() ?? '';
@@ -143,9 +147,63 @@ export function PagesView({
         onToggleAutoSync={onToggleAutoSync}
       />
 
+      {/* Dark Mode Toggle Card */}
       <div
         className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
         style={{ '--stagger': 1 } as CSSProperties}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
+              isDark
+                ? 'bg-indigo-50 border-indigo-200'
+                : 'bg-amber-50 border-amber-200'
+            }`}
+          >
+            {isDark ? (
+              <Moon3D className="w-5 h-5" />
+            ) : (
+              <Sun3D className="w-5 h-5" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+              Dark Mode (របៀបងងឹត)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              ប្ដូរពណ៌ផ្ទៃកម្មវិធីទៅជាងងឹតស្រទន់ ងាយស្រួលមើលភ្នែកនៅពេលយប់
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-pressed={isDark}
+          className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors cursor-pointer ${
+            isDark
+              ? 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <span
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+              isDark ? 'bg-indigo-600' : 'bg-slate-300'
+            }`}
+            aria-hidden="true"
+          >
+            <span
+              className={`toggle-knob inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                isDark ? 'translate-x-4.5' : 'translate-x-1'
+              }`}
+            />
+          </span>
+          <span>{isDark ? 'Dark Mode: បើក' : 'Dark Mode: បិទ'}</span>
+        </button>
+      </div>
+
+      <div
+        className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+        style={{ '--stagger': 2 } as CSSProperties}
       >
         <div className="flex items-start gap-3 min-w-0">
           <div
@@ -170,7 +228,7 @@ export function PagesView({
           type="button"
           onClick={() => void onToggleSoundAlert()}
           aria-pressed={soundAlertEnabled}
-          className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors ${
+          className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors cursor-pointer ${
             soundAlertEnabled
               ? 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
               : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -183,7 +241,7 @@ export function PagesView({
             aria-hidden="true"
           >
             <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+              className={`toggle-knob inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
                 soundAlertEnabled ? 'translate-x-4.5' : 'translate-x-1'
               }`}
             />
@@ -195,7 +253,7 @@ export function PagesView({
       {/* License Status & Telegram Developer Contact Card */}
       <div
         className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
-        style={{ '--stagger': 2 } as CSSProperties}
+        style={{ '--stagger': 3 } as CSSProperties}
       >
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
@@ -304,7 +362,7 @@ export function PagesView({
 
       <div
         className="animate-card-in flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-        style={{ '--stagger': 3 } as CSSProperties}
+        style={{ '--stagger': 4 } as CSSProperties}
       >
         <div>
           <h2 className="text-base font-semibold text-slate-900">
@@ -319,7 +377,7 @@ export function PagesView({
       {pages.length === 0 ? (
         <div
           className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-10 text-center"
-          style={{ '--stagger': 3 } as CSSProperties}
+          style={{ '--stagger': 4 } as CSSProperties}
         >
           <p className="text-sm font-medium text-slate-800">មិនទាន់មាន Page Facebook នៅឡើយទេ</p>
           <p className="text-xs text-slate-500 mt-1">
@@ -329,7 +387,7 @@ export function PagesView({
       ) : (
         <div
           className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl overflow-hidden"
-          style={{ '--stagger': 2 } as CSSProperties}
+          style={{ '--stagger': 4 } as CSSProperties}
         >
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">

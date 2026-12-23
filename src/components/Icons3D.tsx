@@ -1043,3 +1043,40 @@ export function Telegram3D({ className = 'w-5 h-5' }: Icon3DProps) {
     </BaseTile3D>
   );
 }
+
+export function Moon3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="indigo" className={className}>
+      {({ fgId, accentId }) => (
+        <>
+          <path
+            d="M23.5 23.6C18.8 23.6 15.1 19.9 15.1 15.2C15.1 13 15.9 11 17.3 9.5C12.9 10.2 9.6 14 9.6 18.6C9.6 23.7 13.7 27.8 18.8 27.8C22.8 27.8 26.2 25.3 27.5 21.8C26.4 22.9 25 23.6 23.5 23.6Z"
+            fill={`url(#${fgId})`}
+            transform="translate(1 1)"
+          />
+          <circle cx="26.5" cy="12.5" r="2" fill={`url(#${accentId})`} />
+          <circle cx="29.5" cy="16.5" r="1.2" fill={`url(#${accentId})`} opacity="0.85" />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}
+
+export function Sun3D({ className = 'w-5 h-5' }: Icon3DProps) {
+  return (
+    <BaseTile3D palette="amber" className={className}>
+      {({ fgId, accentId }) => (
+        <>
+          <circle cx="20" cy="20" r="5.6" fill={`url(#${fgId})`} />
+          <circle cx="18.2" cy="18.2" r="2.1" fill={`url(#${accentId})`} opacity="0.55" />
+          <path
+            d="M20 9.5V12.2M20 27.8V30.5M9.5 20H12.2M27.8 20H30.5M12.6 12.6L14.5 14.5M25.5 25.5L27.4 27.4M27.4 12.6L25.5 14.5M14.5 25.5L12.6 27.4"
+            stroke={`url(#${accentId})`}
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
+        </>
+      )}
+    </BaseTile3D>
+  );
+}
