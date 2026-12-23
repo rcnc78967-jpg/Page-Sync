@@ -62,7 +62,7 @@ const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
   { key: 'month', label: 'ខែនេះ' },
 ];
 
-type TypeFilter = 'all' | 'comment' | 'chat' | 'replied' | 'fast' | 'slow' | 'missed';
+type TypeFilter = 'all' | 'comment' | 'chat' | 'replied' | 'unreplied' | 'fast' | 'slow' | 'missed';
 type ViewMode = 'timeline' | 'responders' | 'people';
 
 function formatTimeOnly(isoStr: string | null): string {
@@ -154,16 +154,19 @@ export function AutoResponderReportView({
     let comment = 0;
     let chat = 0;
     let replied = 0;
+    let unreplied = 0;
     for (const item of filteredInteractions) {
       if (item.interactionType === 'chat') chat += 1;
       else comment += 1;
       if (evaluateResponse(item, nowMs).isReplied) replied += 1;
+      else unreplied += 1;
     }
     return {
       total: filteredInteractions.length,
       comment,
       chat,
       replied,
+      unreplied,
       fast: responseStats.fastCount,
       slow: responseStats.slowCount,
       missed: responseStats.missedCount,
@@ -174,6 +177,9 @@ export function AutoResponderReportView({
     if (interactionTypeFilter === 'all') return filteredInteractions;
     if (interactionTypeFilter === 'replied') {
       return filteredInteractions.filter((item) => evaluateResponse(item, nowMs).isReplied);
+    }
+    if (interactionTypeFilter === 'unreplied') {
+      return filteredInteractions.filter((item) => !evaluateResponse(item, nowMs).isReplied);
     }
     if (
       interactionTypeFilter === 'fast' ||
@@ -548,6 +554,7 @@ export function AutoResponderReportView({
                   { key: 'comment', label: `អ្នក Comment (${formatNumber(interactionTypeCounts.comment)})` },
                   { key: 'chat', label: `អ្នក Chat (${formatNumber(interactionTypeCounts.chat)})` },
                   { key: 'replied', label: `មានអ្នកឆ្លើយតប (${formatNumber(interactionTypeCounts.replied)})` },
+                  { key: 'unreplied', label: `មិនទាន់ឆ្លើយតប (${formatNumber(interactionTypeCounts.unreplied)})` },
                   { key: 'fast', label: `Reply លឿន (${formatNumber(interactionTypeCounts.fast)})` },
                   { key: 'slow', label: `Reply យឺត (${formatNumber(interactionTypeCounts.slow)})` },
                   { key: 'missed', label: `មិន Reply (${formatNumber(interactionTypeCounts.missed)})` },
@@ -559,8 +566,12 @@ export function AutoResponderReportView({
                   onClick={() => setInteractionTypeFilter(t.key)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                     interactionTypeFilter === t.key
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? t.key === 'unreplied'
+                        ? 'bg-red-50 text-red-700 shadow-xs ring-1 ring-red-200'
+                        : 'bg-white text-slate-900 shadow-xs'
+                      : t.key === 'unreplied' && interactionTypeCounts.unreplied > 0
+                        ? 'text-red-700 hover:bg-red-50/70'
+                        : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   {t.label}
