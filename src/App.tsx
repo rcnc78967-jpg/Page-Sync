@@ -40,6 +40,7 @@ import { ReportFormModal } from './components/ReportFormModal';
 import { ProfileMenuButton } from './components/ProfileMenuButton';
 import { AccessExpiredScreen } from './components/AccessExpiredScreen';
 import { DeveloperKeyView } from './components/DeveloperKeyView';
+import { OfflineIndicator, PWAInstallSidebarButton } from './components/PWAInstallUI';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { APP_CREATOR, APP_VERSION } from './lib/appVersion';
 import {
@@ -324,6 +325,7 @@ function WorkspaceShell() {
     null,
   );
   const [liveChatInitialItem, setLiveChatInitialItem] = useState<PageInteraction | null>(null);
+  const [mobileChatThreadOpen, setMobileChatThreadOpen] = useState(false);
   const [mediaPreview, setMediaPreview] = useState<MediaPreviewRequest | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<
@@ -1630,11 +1632,11 @@ function WorkspaceShell() {
 
       {/* Fixed / Sticky Left Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[268px] h-screen bg-white border-r border-slate-200 flex flex-col overflow-hidden transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-[268px] h-[100dvh] bg-white border-r border-slate-200 flex flex-col overflow-hidden transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
+        <div className="min-h-[4rem] pt-[env(safe-area-inset-top)] lg:pt-0 lg:h-16 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/assets/aistudio/Facebook_Page_Analytics_Report1_feec98c9.png"
@@ -1693,7 +1695,8 @@ function WorkspaceShell() {
         </nav>
 
         {/* Pinned Sidebar Footer */}
-        <div className="px-4 py-3 border-t border-slate-200 bg-white shrink-0">
+        <div className="px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:pb-3 border-t border-slate-200 bg-white shrink-0">
+          <PWAInstallSidebarButton />
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
             <button
               type="button"
@@ -1722,8 +1725,12 @@ function WorkspaceShell() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+        {/* Top Bar Contract (hidden on mobile when a Live Chat conversation is full-screen) */}
+        <header
+          className={`h-[calc(4rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] lg:h-16 lg:pt-0 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 items-center justify-between gap-4 sticky top-0 z-30 ${
+            activeTab === 'live-chat' && mobileChatThreadOpen ? 'hidden lg:flex' : 'flex'
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1787,7 +1794,7 @@ function WorkspaceShell() {
           className={
             activeTab === 'live-chat'
               ? 'flex-1 p-0 lg:p-4 max-w-none w-full mx-auto min-h-0'
-              : 'flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto'
+              : 'flex-1 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto'
           }
         >
           {newChatAlertBanner && activeTab !== 'live-chat' && (
@@ -1846,6 +1853,7 @@ function WorkspaceShell() {
               onNavigatePages={() => setActiveTab('pages')}
               onNavigateChatBots={() => setActiveTab('chatbots')}
               onPreviewMedia={setMediaPreview}
+              onMobileThreadOpenChange={setMobileChatThreadOpen}
             />
           )}
 
@@ -2242,6 +2250,7 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <WorkspaceShell />
+        <OfflineIndicator />
       </AuthProvider>
     </ErrorBoundary>
   );

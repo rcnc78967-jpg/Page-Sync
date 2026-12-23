@@ -39,10 +39,19 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'dark') {
+    const isDarkMode = theme === 'dark';
+    if (isDarkMode) {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', isDarkMode ? '#111b2e' : '#ffffff');
+    }
+    const iosBar = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (iosBar) {
+      iosBar.setAttribute('content', isDarkMode ? 'black-translucent' : 'default');
     }
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);

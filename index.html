@@ -2,17 +2,25 @@
 <html lang="km">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="application-name" content="PagePulse" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="PagePulse" />
+    <meta name="format-detection" content="telephone=no" />
     <title>PagePulse — របាយការណ៍ Page Facebook ប្រចាំថ្ងៃ</title>
-    <link rel="icon" type="image/png" href="/assets/aistudio/Facebook_Page_Analytics_Report1_feec98c9.png" />
-    <link rel="apple-touch-icon" href="/assets/aistudio/Facebook_Page_Analytics_Report1_feec98c9.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="description" content="កម្មវិធីគ្រប់គ្រង និងតាមដានរបាយការណ៍ Page Facebook ប្រចាំថ្ងៃ សម្រាប់ចំនួនអ្នកចូល Chat និង Comment" />
     <meta property="og:title" content="PagePulse — របាយការណ៍ Page Facebook ប្រចាំថ្ងៃ" />
     <meta property="og:description" content="កម្មវិធីគ្រប់គ្រង និងតាមដានរបាយការណ៍ Page Facebook ប្រចាំថ្ងៃ សម្រាប់ចំនួនអ្នកចូល Chat និង Comment" />
-    <meta property="og:image" content="/assets/aistudio/Facebook_Page_Analytics_Report1_feec98c9.png" />
+    <meta property="og:image" content="/pwa-512x512.png" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="/assets/aistudio/Facebook_Page_Analytics_Report1_feec98c9.png" />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -22,9 +30,14 @@
     <script>
       (function () {
         try {
-          if (localStorage.getItem('pp_theme') === 'dark') {
+          var isDark = localStorage.getItem('pp_theme') === 'dark';
+          if (isDark) {
             document.documentElement.classList.add('dark');
           }
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.setAttribute('content', isDark ? '#111b2e' : '#ffffff');
+          var iosBar = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+          if (iosBar) iosBar.setAttribute('content', isDark ? 'black-translucent' : 'default');
         } catch (e) {}
       })();
     </script>

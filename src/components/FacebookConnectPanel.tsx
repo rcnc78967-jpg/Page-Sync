@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   Briefcase3D,
   Check3D,
@@ -37,6 +37,7 @@ interface FacebookConnectPanelProps {
   onImportAllFacebookPages: () => Promise<void>;
   onSyncNow: (days: number) => Promise<void>;
   onToggleAutoSync: (page: FacebookPage) => Promise<void>;
+  betweenHeaderAndAssets?: ReactNode;
 }
 
 type AssetViewFilter = 'all' | 'business' | 'account';
@@ -57,6 +58,7 @@ export function FacebookConnectPanel({
   onImportAllFacebookPages,
   onSyncNow,
   onToggleAutoSync,
+  betweenHeaderAndAssets,
 }: FacebookConnectPanelProps) {
   const [connecting, setConnecting] = useState(false);
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -454,10 +456,11 @@ export function FacebookConnectPanel({
   };
 
   return (
-    <section
-      className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-5 space-y-4"
-      style={{ '--stagger': 0 } as CSSProperties}
-    >
+    <div className="space-y-6">
+      <section
+        className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+        style={{ '--stagger': 0 } as CSSProperties}
+      >
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
@@ -633,10 +636,15 @@ export function FacebookConnectPanel({
           </p>
         </div>
       )}
+      </section>
 
+      {betweenHeaderAndAssets}
 
       {status?.connected && (
-        <div className="border-t border-slate-100 pt-4 space-y-3">
+        <section
+          className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+          style={{ '--stagger': 5 } as CSSProperties}
+        >
           <div className="border border-slate-200 rounded-lg bg-slate-50/80 p-3.5 text-xs text-slate-700 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -909,8 +917,8 @@ export function FacebookConnectPanel({
             </a>
             ។
           </p>
-        </div>
+        </section>
       )}
-    </section>
+    </div>
   );
 }

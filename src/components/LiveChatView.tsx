@@ -83,6 +83,7 @@ interface LiveChatViewProps {
   onNavigatePages: () => void;
   onNavigateChatBots: () => void;
   onPreviewMedia: (media: MediaPreviewRequest) => void;
+  onMobileThreadOpenChange?: (isOpen: boolean) => void;
 }
 
 interface ChatThreadSummary {
@@ -368,6 +369,7 @@ export function LiveChatView({
   onNavigatePages,
   onNavigateChatBots,
   onPreviewMedia,
+  onMobileThreadOpenChange,
 }: LiveChatViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [dateRange, setDateRange] = useState<DateRangeKey>('1d');
@@ -1180,9 +1182,23 @@ export function LiveChatView({
   );
 
   const hasLinkedFbPages = pages.some((p) => p.isActive && Boolean(p.fbPageId));
+  const isThreadOpen = Boolean(selectedThread && activeInteraction);
+
+  useEffect(() => {
+    onMobileThreadOpenChange?.(isThreadOpen);
+    return () => {
+      onMobileThreadOpenChange?.(false);
+    };
+  }, [isThreadOpen, onMobileThreadOpenChange]);
 
   return (
-    <div className="flex bg-white lg:rounded-2xl lg:border lg:border-slate-200 overflow-hidden h-[calc(100dvh-4rem)] lg:h-[calc(100dvh-6.25rem)] w-full lg:shadow-xs">
+    <div
+      className={`flex bg-white lg:rounded-2xl lg:border lg:border-slate-200 overflow-hidden w-full lg:shadow-xs lg:h-[calc(100dvh-6.25rem)] ${
+        isThreadOpen
+          ? 'h-[100dvh]'
+          : 'h-[calc(100dvh-4rem-env(safe-area-inset-top))]'
+      }`}
+    >
       {/* LEFT PANE: Messenger-style Inbox List (Chat ONLY) */}
       <aside
         className={`${
@@ -1234,14 +1250,14 @@ export function LiveChatView({
             />
           </div>
 
-          {/* Page filter + Date range (strict click-to-expand) */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          {/* Page filter + Date range (strict click-to-expand, zero clipping on mobile) */}
+          <div className="flex flex-col gap-2">
             {pages.length > 1 && (
               <select
                 aria-label="ជ្រើសរើស Page"
                 value={selectedPageId}
                 onChange={(e) => setSelectedPageId(e.target.value)}
-                className="h-8 px-2.5 text-xs font-medium bg-slate-100 border-0 rounded-full text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0084FF]/30 shrink-0 max-w-[140px]"
+                className="w-full h-9 px-3 text-xs font-medium bg-slate-100 border-0 rounded-full text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0084FF]/30"
               >
                 <option value="all">គ្រប់ Page ({pages.length})</option>
                 {pages.map((p) => (
@@ -1251,13 +1267,13 @@ export function LiveChatView({
                 ))}
               </select>
             )}
-            <div className="inline-flex items-center gap-1 shrink-0">
+            <div className="grid grid-cols-5 gap-1">
               {RANGE_OPTIONS.map((opt) => (
                 <button
                   key={opt.key}
                   type="button"
                   onClick={() => handleSelectDateRange(opt.key)}
-                  className={`h-8 px-2.5 text-xs font-medium rounded-full whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`h-8 px-1 text-[11px] sm:text-xs font-medium rounded-full whitespace-nowrap transition-colors cursor-pointer flex items-center justify-center ${
                     dateRange === opt.key
                       ? 'bg-[#0084FF] text-white'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -1295,7 +1311,7 @@ export function LiveChatView({
         </div>
 
         {/* Thread List */}
-        <div className="flex-1 overflow-y-auto overscroll-contain min-h-0">
+        <div className="flex-1 overflow-y-auto overscroll-contain min-h-0 pb-[env(safe-area-inset-bottom)]">
           {loading ? (
             <div className="p-4 space-y-3">
               {[0, 1, 2, 3, 4].map((i) => (
@@ -1432,8 +1448,8 @@ export function LiveChatView({
           </div>
         ) : (
           <>
-            {/* Messenger Chat Top Bar */}
-            <div className="h-[60px] px-2 sm:px-4 border-b border-slate-200 bg-white flex items-center justify-between gap-2 shrink-0">
+            {/* Messenger Chat Top Bar (safe-area-aware when full-screen on mobile) */}
+            <div className="min-h-[60px] pt-[env(safe-area-inset-top)] lg:pt-0 lg:h-[60px] px-2 sm:px-4 border-b border-slate-200 bg-white flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"

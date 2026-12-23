@@ -12,6 +12,21 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    background-color: #f8fafc;
+  }
+
+  /* Native app feel when opened from Home Screen (standalone PWA mode) */
+  @media (display-mode: standalone) {
+    html,
+    body {
+      overscroll-behavior-y: none;
+    }
+
+    header {
+      -webkit-user-select: none;
+      user-select: none;
+    }
   }
 
   button:not(:disabled),

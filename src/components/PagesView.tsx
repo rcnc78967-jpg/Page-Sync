@@ -17,6 +17,7 @@ import {
 import { useState } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
+import { PWAInstallCard } from './PWAInstallUI';
 import { APP_CONTACT_EMAIL, APP_CREATOR, APP_NAME } from '../lib/appVersion';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
 import {
@@ -145,13 +146,13 @@ export function PagesView({
         onImportAllFacebookPages={onImportAllFbPages}
         onSyncNow={onSyncNow}
         onToggleAutoSync={onToggleAutoSync}
-      />
-
-      {/* Dark Mode Toggle Card */}
-      <div
-        className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
-        style={{ '--stagger': 1 } as CSSProperties}
-      >
+        betweenHeaderAndAssets={
+          <>
+            {/* Dark Mode Toggle Card */}
+            <div
+              className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+              style={{ '--stagger': 1 } as CSSProperties}
+            >
         <div className="flex items-start gap-3 min-w-0">
           <div
             className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
@@ -250,10 +251,13 @@ export function PagesView({
         </button>
       </div>
 
+      {/* Add to Home Screen / Standalone App Install Card */}
+      <PWAInstallCard stagger={3} />
+
       {/* License Status & Telegram Developer Contact Card */}
       <div
         className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
-        style={{ '--stagger': 3 } as CSSProperties}
+        style={{ '--stagger': 4 } as CSSProperties}
       >
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
@@ -359,10 +363,13 @@ export function PagesView({
           </div>
         )}
       </div>
+          </>
+        }
+      />
 
       <div
         className="animate-card-in flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-        style={{ '--stagger': 4 } as CSSProperties}
+        style={{ '--stagger': 6 } as CSSProperties}
       >
         <div>
           <h2 className="text-base font-semibold text-slate-900">
