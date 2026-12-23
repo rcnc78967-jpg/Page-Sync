@@ -1,0 +1,1953 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import {
+  ArrowLeft,
+  Bot,
+  CheckCheck,
+  ChevronRight,
+  ExternalLink,
+  Image as ImageIcon,
+  Mic,
+  RefreshCw,
+  Search,
+  Send,
+  Smile,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  Bot3D,
+  Chat3D,
+  File3D,
+  Image3D,
+  Link3D,
+  Video3D,
+} from './Icons3D';
+import {
+  fetchFacebookThread,
+  sendFacebookReply,
+  sendMessengerTypingAction,
+  type ThreadAttachment,
+  type ThreadDetailResult,
+  type ThreadMessage,
+} from '../lib/facebookApi';
+import {
+  QUICK_EMOJIS,
+  compressImageToDataUrl,
+  formatDelayKhmer,
+  getBotSteps,
+  getTotalSequenceDelaySeconds,
+  readAudioFileToDataUrl,
+  stepToReplyPayload,
+  stepTypeLabel,
+} from '../lib/botMedia';
+import {
+  fetchCloudinaryStatus,
+  uploadMediaToCloudinary,
+} from '../lib/cloudinaryApi';
+import {
+  getDateRangeBounds,
+  getDaysCountForRange,
+  type DateRangeKey,
+} from '../lib/dateUtils';
+import { buildVoiceCacheKey } from '../lib/voiceCache';
+import { VoiceMessagePlayer } from './VoiceMessagePlayer';
+import { MessengerVoiceBubble } from './MessengerVoiceBubble';
+import type { MediaPreviewRequest } from './InteractionContentCell';
+import { recordInteractionReply } from '../lib/reportService';
+import {
+  evaluateResponse,
+  formatExactDateTime,
+} from '../lib/responseTime';
+import type { ChatBot, FacebookPage, PageInteraction } from '../types/report';
+
+interface LiveChatViewProps {
+  pages: FacebookPage[];
+  interactions: PageInteraction[];
+  chatBots: ChatBot[];
+  loading: boolean;
+  fbConnected: boolean;
+  syncing: boolean;
+  liveSyncEnabled: boolean;
+  initialInteraction?: PageInteraction | null;
+  onClearInitialInteraction?: () => void;
+  onSyncNow: (days: number) => Promise<void>;
+  onAutoSyncRange: (days: number, pageId?: string) => void;
+  onNavigatePages: () => void;
+  onNavigateChatBots: () => void;
+  onPreviewMedia: (media: MediaPreviewRequest) => void;
+}
+
+interface ChatThreadSummary {
+  key: string;
+  latest: PageInteraction;
+  items: PageInteraction[];
+  pageName: string;
+  customerName: string;
+  isReplied: boolean;
+  waitLabel: string;
+  snippet: string;
+  sortTime: string;
+}
+
+interface ActiveBotRun {
+  botId: string;
+  botTitle: string;
+  stepIndex: number;
+  totalSteps: number;
+  stepLabel: string;
+  remainingSec: number;
+  sending: boolean;
+  sentCount: number;
+}
+
+type StatusFilter = 'all' | 'unreplied' | 'replied';
+
+const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
+  { key: '1d', label: '១ ថ្ងៃ' },
+  { key: '7d', label: '៧ ថ្ងៃ' },
+  { key: '14d', label: '១៤ ថ្ងៃ' },
+  { key: '30d', label: '៣០ ថ្ងៃ' },
+  { key: 'month', label: 'ខែនេះ' },
+];
+
+const AVATAR_GRADIENTS = [
+  'from-blue-500 to-indigo-600',
+  'from-emerald-500 to-teal-600',
+  'from-violet-500 to-purple-600',
+  'from-rose-500 to-pink-600',
+  'from-amber-500 to-orange-600',
+  'from-sky-500 to-cyan-600',
+];
+
+function cleanPersonName(val: string | undefined, fallback: string): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed || trimmed === 'អ្នកប្រើប្រាស់ (A)' || trimmed === 'អ្នកប្រើប្រាស់ (B)') {
+    return fallback;
+  }
+  return trimmed;
+}
+
+function getAvatarGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) % AVATAR_GRADIENTS.length;
+  }
+  return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
+}
+
+function getInitials(name: string): string {
+  const clean = name.trim();
+  if (!clean) return 'C';
+  const parts = clean.split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+function formatShortTime(isoOrDate: string, fallbackDate: string): string {
+  const ms = isoOrDate ? Date.parse(isoOrDate) : Number.NaN;
+  if (Number.isNaN(ms)) return fallbackDate.slice(5);
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatRecSeconds(sec: number): string {
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+function buildFallbackMessages(
+  interaction: PageInteraction,
+  relatedItems: PageInteraction[],
+  fallbackPageName: string,
+): ThreadMessage[] {
+  const sorted = [...relatedItems].sort((a, b) =>
+    (a.occurredAt || a.date).localeCompare(b.occurredAt || b.date),
+  );
+  const msgs: ThreadMessage[] = [];
+  for (const item of sorted) {
+    const fallbackAtts: ThreadAttachment[] =
+      item.mediaType && item.mediaUrl
+        ? [
+            {
+              type: item.mediaType,
+              url: item.mediaUrl,
+              previewUrl: item.mediaPreviewUrl || undefined,
+              name: item.mediaName || undefined,
+            },
+          ]
+        : [];
+    msgs.push({
+      id: `local_a_${item.id}`,
+      senderRole: 'customer',
+      senderId: item.actorId,
+      senderName: cleanPersonName(item.actorName, 'អតិថិជន'),
+      text:
+        item.message ||
+        (fallbackAtts.length > 0 ? '' : '(មិនមានអក្សរ — អាចជារូបភាព វីដេអូ ឬ Voice)'),
+      createdTime: item.occurredAt || item.date,
+      attachments: fallbackAtts,
+    });
+    if (item.responderName || item.replyMessage) {
+      msgs.push({
+        id: `local_b_${item.id}`,
+        senderRole: 'responder',
+        senderId: item.responderId,
+        senderName: cleanPersonName(item.responderName, fallbackPageName),
+        text: item.replyMessage || '(បានឆ្លើយតប)',
+        createdTime: item.repliedAt || item.occurredAt || item.date,
+        attachments: [],
+      });
+    }
+  }
+  if (msgs.length === 0) {
+    msgs.push({
+      id: `local_a_${interaction.id}`,
+      senderRole: 'customer',
+      senderId: interaction.actorId,
+      senderName: cleanPersonName(interaction.actorName, 'អតិថិជន'),
+      text: interaction.message || '(មិនមានអក្សរ)',
+      createdTime: interaction.occurredAt || interaction.date,
+      attachments: [],
+    });
+  }
+  return msgs;
+}
+
+function getSnippetForInteraction(item: PageInteraction): string {
+  if (item.latestSenderRole === 'responder' && item.replyMessage) {
+    return `អ្នក: ${item.replyMessage}`;
+  }
+  if (item.message) return item.message;
+  if (item.mediaType === 'audio') return 'បានផ្ញើសារសំឡេង (Voice)';
+  if (item.mediaType === 'image') return 'បានផ្ញើរូបភាព';
+  if (item.mediaType === 'video') return 'បានផ្ញើវីដេអូ';
+  if (item.mediaType === 'sticker') return 'បានផ្ញើ Sticker';
+  if (item.mediaType === 'file') return 'បានផ្ញើឯកសារ';
+  return 'សារថ្មី';
+}
+
+function ChatBubbleAttachment({
+  msgId,
+  att,
+  interaction,
+  isOutgoing,
+  onPreviewMedia,
+  resolveFreshAudioUrl,
+}: {
+  msgId: string;
+  att: ThreadAttachment;
+  interaction: PageInteraction;
+  isOutgoing: boolean;
+  onPreviewMedia: LiveChatViewProps['onPreviewMedia'];
+  resolveFreshAudioUrl?: () => Promise<string>;
+}) {
+  if (att.type === 'sticker') {
+    return (
+      <img
+        src={att.url}
+        alt={att.name || 'Sticker'}
+        referrerPolicy="no-referrer"
+        className="w-24 h-24 object-contain"
+      />
+    );
+  }
+
+  if (att.type === 'image') {
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          onPreviewMedia({
+            type: 'image',
+            url: att.url,
+            title: att.name,
+            interaction,
+          })
+        }
+        className="block rounded-2xl overflow-hidden border border-black/5 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+      >
+        <img
+          src={att.url}
+          alt={att.name || 'រូបភាព'}
+          referrerPolicy="no-referrer"
+          className="max-w-[240px] sm:max-w-[280px] max-h-64 object-cover block"
+        />
+      </button>
+    );
+  }
+
+  if (att.type === 'video') {
+    return (
+      <div className="rounded-2xl overflow-hidden border border-black/10 bg-slate-950 max-w-[260px] sm:max-w-[300px]">
+        <video
+          src={att.url}
+          poster={att.previewUrl}
+          controls
+          playsInline
+          preload="metadata"
+          className="w-full max-h-64 block"
+        />
+      </div>
+    );
+  }
+
+  if (att.type === 'audio') {
+    const isDirectPlayable =
+      att.url.startsWith('data:') ||
+      att.url.startsWith('blob:') ||
+      /^https:\/\/res\.cloudinary\.com\//i.test(att.url);
+    if (isOutgoing && isDirectPlayable) {
+      return (
+        <div className="min-w-[220px] max-w-[270px]">
+          <MessengerVoiceBubble src={att.url} compact />
+        </div>
+      );
+    }
+    const cacheKey = buildVoiceCacheKey(`live_${msgId}`, att.url);
+    return (
+      <div className="min-w-[220px] max-w-[280px]">
+        <VoiceMessagePlayer
+          variant="card"
+          cacheKey={cacheKey}
+          audioUrl={att.url}
+          resolveFreshUrl={resolveFreshAudioUrl}
+          label={att.name || 'សារសំឡេង (Voice)'}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <a
+      href={att.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`inline-flex items-center gap-2 px-3 py-2 rounded-2xl text-xs font-medium ${
+        isOutgoing
+          ? 'bg-[#0084FF] text-white hover:bg-[#0073E6]'
+          : 'bg-slate-200/80 dark:bg-slate-700 text-slate-800 dark:text-slate-100'
+      }`}
+    >
+      <File3D className="w-4 h-4 shrink-0" />
+      <span className="truncate max-w-[180px]">{att.name || 'ឯកសារភ្ជាប់'}</span>
+    </a>
+  );
+}
+
+export function LiveChatView({
+  pages,
+  interactions,
+  chatBots,
+  loading,
+  fbConnected,
+  syncing,
+  liveSyncEnabled,
+  initialInteraction,
+  onClearInitialInteraction,
+  onSyncNow,
+  onAutoSyncRange,
+  onNavigatePages,
+  onNavigateChatBots,
+  onPreviewMedia,
+}: LiveChatViewProps) {
+  const [selectedPageId, setSelectedPageId] = useState<string>('all');
+  const [dateRange, setDateRange] = useState<DateRangeKey>('1d');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Thread state
+  const [thread, setThread] = useState<ThreadDetailResult | null>(null);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [threadError, setThreadError] = useState<string | null>(null);
+  const [optimisticRepliesMap, setOptimisticRepliesMap] = useState<
+    Record<string, ThreadMessage[]>
+  >({});
+
+  // Composer state
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [showBotDrawer, setShowBotDrawer] = useState(false);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [cloudinaryReady, setCloudinaryReady] = useState<boolean>(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+
+  // Voice recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const cancelRecordingRef = useRef(false);
+
+  // Bot sequence runner state
+  const [activeBotRun, setActiveBotRun] = useState<ActiveBotRun | null>(null);
+  const botRunCancelRef = useRef(false);
+  const botSkipDelayRef = useRef<(() => void) | null>(null);
+  const botDelayTimerRef = useRef<number | null>(null);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchCloudinaryStatus().then((ok) => {
+      if (active) setCloudinaryReady(ok);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const stopRecordingStream = useCallback(() => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    recorderRef.current = null;
+    setIsRecording(false);
+    setRecordSeconds(0);
+  }, []);
+
+  const abortActiveBotRun = useCallback(() => {
+    botRunCancelRef.current = true;
+    if (botDelayTimerRef.current !== null) {
+      window.clearInterval(botDelayTimerRef.current);
+      botDelayTimerRef.current = null;
+    }
+    if (botSkipDelayRef.current) {
+      const resolve = botSkipDelayRef.current;
+      botSkipDelayRef.current = null;
+      resolve();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelRecordingRef.current = true;
+      if (recorderRef.current && recorderRef.current.state === 'recording') {
+        recorderRef.current.stop();
+      }
+      stopRecordingStream();
+      abortActiveBotRun();
+    };
+  }, [stopRecordingStream, abortActiveBotRun]);
+
+  const pagesById = useMemo(() => {
+    const map = new Map<string, FacebookPage>();
+    for (const p of pages) map.set(p.id, p);
+    return map;
+  }, [pages]);
+
+  const { start, end } = useMemo(() => getDateRangeBounds(dateRange), [dateRange]);
+  const syncDays = getDaysCountForRange(dateRange);
+
+  const handleSelectDateRange = (nextRange: DateRangeKey) => {
+    setDateRange(nextRange);
+    if (nextRange !== '1d') {
+      onAutoSyncRange(
+        getDaysCountForRange(nextRange),
+        selectedPageId !== 'all' ? selectedPageId : undefined,
+      );
+    }
+  };
+
+  // STRICTLY chat-only conversations grouped by (pageId, actorId || actorName)
+  const allChatThreads = useMemo<ChatThreadSummary[]>(() => {
+    const grouped = new Map<string, PageInteraction[]>();
+    for (const item of interactions) {
+      if (item.interactionType !== 'chat') continue;
+      if (item.date < start || item.date > end) continue;
+      if (selectedPageId !== 'all' && item.pageId !== selectedPageId) continue;
+
+      const actorKey = item.actorId || item.actorName || item.id;
+      const key = `${item.pageId}::${actorKey}`;
+      const list = grouped.get(key) ?? [];
+      list.push(item);
+      grouped.set(key, list);
+    }
+
+    const summaries: ChatThreadSummary[] = [];
+    for (const [key, items] of grouped.entries()) {
+      items.sort((a, b) => {
+        const aBase = a.occurredAt || a.date;
+        const aLatest = a.repliedAt && a.repliedAt > aBase ? a.repliedAt : aBase;
+        const bBase = b.occurredAt || b.date;
+        const bLatest = b.repliedAt && b.repliedAt > bBase ? b.repliedAt : bBase;
+        return bLatest.localeCompare(aLatest);
+      });
+      const latest = items[0];
+      const pageName = pagesById.get(latest.pageId)?.name || latest.pageName || 'Facebook Page';
+      const customerName = cleanPersonName(latest.actorName, 'អតិថិជន');
+      const localReplies = optimisticRepliesMap[key];
+      const ev = evaluateResponse(latest, nowMs);
+      const isReplied = localReplies && localReplies.length > 0 ? true : ev.isReplied;
+      const sortBase = latest.occurredAt || latest.date;
+      const sortTime =
+        latest.repliedAt && latest.repliedAt > sortBase ? latest.repliedAt : sortBase;
+
+      summaries.push({
+        key,
+        latest,
+        items,
+        pageName,
+        customerName,
+        isReplied,
+        waitLabel: isReplied ? '' : ev.durationLabel || '',
+        snippet:
+          localReplies && localReplies.length > 0
+            ? `អ្នក: ${localReplies[localReplies.length - 1].text || '[ឯកសារ]'}`
+            : getSnippetForInteraction(latest),
+        sortTime,
+      });
+    }
+
+    summaries.sort((a, b) => b.sortTime.localeCompare(a.sortTime));
+    return summaries;
+  }, [interactions, start, end, selectedPageId, pagesById, optimisticRepliesMap, nowMs]);
+
+  const counts = useMemo(() => {
+    let unreplied = 0;
+    let replied = 0;
+    for (const t of allChatThreads) {
+      if (t.isReplied) replied += 1;
+      else unreplied += 1;
+    }
+    return { all: allChatThreads.length, unreplied, replied };
+  }, [allChatThreads]);
+
+  const filteredThreads = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allChatThreads.filter((t) => {
+      if (statusFilter === 'unreplied' && t.isReplied) return false;
+      if (statusFilter === 'replied' && !t.isReplied) return false;
+      if (q) {
+        const hay = `${t.customerName} ${t.pageName} ${t.snippet}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [allChatThreads, statusFilter, searchQuery]);
+
+  // Honor deep-link from New Chat Alert banner
+  useEffect(() => {
+    if (!initialInteraction || initialInteraction.interactionType !== 'chat') return;
+    const actorKey = initialInteraction.actorId || initialInteraction.actorName || initialInteraction.id;
+    const key = `${initialInteraction.pageId}::${actorKey}`;
+    setSelectedThreadKey(key);
+    onClearInitialInteraction?.();
+  }, [initialInteraction, onClearInitialInteraction]);
+
+  // Auto-select first chat on Desktop only so Mobile starts cleanly on the Messenger Inbox screen
+  useEffect(() => {
+    if (selectedThreadKey || filteredThreads.length === 0) return;
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      setSelectedThreadKey(filteredThreads[0].key);
+    }
+  }, [selectedThreadKey, filteredThreads]);
+
+  const selectedThread = useMemo(
+    () => allChatThreads.find((t) => t.key === selectedThreadKey) ?? null,
+    [allChatThreads, selectedThreadKey],
+  );
+
+  const activeInteraction = selectedThread?.latest ?? null;
+  const activePage = activeInteraction ? pagesById.get(activeInteraction.pageId) : undefined;
+  const fbPageId = activePage?.fbPageId || activeInteraction?.fbPageId || '';
+  const displayPageName = activePage?.name || activeInteraction?.pageName || 'Facebook Page';
+
+  const loadThread = useCallback(
+    async (silent = false) => {
+      if (!activeInteraction || !fbConnected || !fbPageId || !activeInteraction.externalId) {
+        if (!silent) {
+          setThread(null);
+          setThreadError(null);
+          setLoadingThread(false);
+        }
+        return;
+      }
+      if (!silent) {
+        setLoadingThread(true);
+        setThreadError(null);
+      }
+      try {
+        const detail = await fetchFacebookThread({
+          fbPageId,
+          interactionType: 'chat',
+          externalId: activeInteraction.externalId,
+          actorId: activeInteraction.actorId || undefined,
+        });
+        setThread(detail);
+        setThreadError(null);
+      } catch (err) {
+        if (!silent) {
+          setThreadError(
+            err instanceof Error ? err.message : 'មិនអាចទាញសារលម្អិតពី Facebook បានទេ។',
+          );
+        }
+      } finally {
+        if (!silent) setLoadingThread(false);
+      }
+    },
+    [activeInteraction, fbConnected, fbPageId],
+  );
+
+  useEffect(() => {
+    abortActiveBotRun();
+    setActiveBotRun(null);
+    setThread(null);
+    setThreadError(null);
+    setReplyError(null);
+    setShowEmojiPicker(false);
+    setShowBotDrawer(false);
+    if (selectedThreadKey && activeInteraction) {
+      void loadThread(false);
+    }
+  }, [selectedThreadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Adaptive live polling for the currently open chat thread
+  useEffect(() => {
+    if (
+      !activeInteraction ||
+      !liveSyncEnabled ||
+      !fbConnected ||
+      !fbPageId ||
+      !activeInteraction.externalId
+    ) {
+      return;
+    }
+    let cancelled = false;
+    let timerId: number | null = null;
+    let intervalMs = 10000;
+
+    const schedule = (delayMs: number) => {
+      if (cancelled) return;
+      timerId = window.setTimeout(() => void poll(), delayMs);
+    };
+
+    const poll = async () => {
+      if (cancelled) return;
+      if (document.visibilityState === 'visible') {
+        try {
+          const detail = await fetchFacebookThread({
+            fbPageId,
+            interactionType: 'chat',
+            externalId: activeInteraction.externalId,
+            actorId: activeInteraction.actorId || undefined,
+          });
+          if (!cancelled) {
+            setThread(detail);
+            setThreadError(null);
+            intervalMs = 10000;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (/\(#(?:4|17|32|613|80001|80002|80006)\)|rate limit|request limit/i.test(msg)) {
+            intervalMs = 45000;
+          }
+        }
+      }
+      schedule(intervalMs);
+    };
+
+    schedule(intervalMs);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [
+    selectedThreadKey,
+    liveSyncEnabled,
+    fbConnected,
+    fbPageId,
+    activeInteraction?.externalId,
+    activeInteraction?.actorId,
+  ]);
+
+  const fallbackMessages = useMemo(() => {
+    if (!selectedThread) return [];
+    return buildFallbackMessages(
+      selectedThread.latest,
+      selectedThread.items,
+      selectedThread.pageName,
+    );
+  }, [selectedThread]);
+
+  const optimisticReplies = selectedThreadKey
+    ? optimisticRepliesMap[selectedThreadKey] ?? []
+    : [];
+
+  const displayMessages = useMemo(() => {
+    const base = thread && thread.messages.length > 0 ? thread.messages : fallbackMessages;
+    if (optimisticReplies.length === 0) return base;
+    const existingIds = new Set(base.map((m) => m.id));
+    const extras = optimisticReplies.filter(
+      (r) =>
+        !existingIds.has(r.id) &&
+        !(
+          r.text.trim().length > 0 &&
+          base.some(
+            (b) =>
+              b.senderRole === 'responder' &&
+              b.text === r.text &&
+              Math.abs(Date.parse(b.createdTime) - Date.parse(r.createdTime)) < 15000,
+          )
+        ),
+    );
+    return [...base, ...extras];
+  }, [thread, fallbackMessages, optimisticReplies]);
+
+  useEffect(() => {
+    if (selectedThread && displayMessages.length > 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [selectedThreadKey, displayMessages.length]);
+
+  const resolvedRecipientId = thread?.recipientId || activeInteraction?.actorId || '';
+  const externalUrl = thread?.permalinkUrl || activeInteraction?.permalinkUrl || '';
+  const canReply =
+    Boolean(activeInteraction) &&
+    fbConnected &&
+    Boolean(fbPageId) &&
+    Boolean(activeInteraction?.externalId) &&
+    Boolean(resolvedRecipientId) &&
+    (thread ? thread.canReply : true);
+
+  const appendOptimisticReply = useCallback(
+    (threadKey: string, msg: ThreadMessage) => {
+      setOptimisticRepliesMap((prev) => ({
+        ...prev,
+        [threadKey]: [...(prev[threadKey] ?? []), msg],
+      }));
+    },
+    [],
+  );
+
+  const handleSendText = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const text = replyText.trim();
+    if (!text || sendingReply || !canReply || !activeInteraction || !selectedThreadKey) return;
+
+    setSendingReply(true);
+    setReplyError(null);
+    setShowEmojiPicker(false);
+    try {
+      const sent = await sendFacebookReply({
+        fbPageId,
+        interactionType: 'chat',
+        externalId: activeInteraction.externalId,
+        recipientId: resolvedRecipientId,
+        message: text,
+      });
+      const senderName = displayPageName || cleanPersonName(sent.senderName, 'Facebook Page');
+      appendOptimisticReply(selectedThreadKey, {
+        id: sent.id,
+        senderRole: 'responder',
+        senderId: fbPageId,
+        senderName,
+        text: sent.text,
+        createdTime: sent.createdTime,
+        attachments: [],
+      });
+      setReplyText('');
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+      void recordInteractionReply(activeInteraction.id, {
+        text: sent.text,
+        createdTime: sent.createdTime,
+        responderName: senderName,
+        responderId: fbPageId,
+        preserveExistingRepliedAt:
+          activeInteraction.latestSenderRole === 'customer'
+            ? undefined
+            : activeInteraction.repliedAt || undefined,
+      }).catch(() => undefined);
+    } catch (err) {
+      setReplyError(
+        err instanceof Error ? err.message : 'មិនអាចផ្ញើសារឆ្លើយតបទៅ Facebook បានទេ។',
+      );
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const sendAttachmentBlob = async (params: {
+    type: 'image' | 'audio';
+    url?: string;
+    dataUrl?: string;
+    name: string;
+    label: string;
+  }) => {
+    if (!activeInteraction || !selectedThreadKey || !canReply) return;
+    const sent = await sendFacebookReply({
+      fbPageId,
+      interactionType: 'chat',
+      externalId: activeInteraction.externalId,
+      recipientId: resolvedRecipientId,
+      attachments: [
+        {
+          type: params.type,
+          url: params.url,
+          dataUrl: params.dataUrl,
+          name: params.name,
+        },
+      ],
+    });
+    const senderName = displayPageName || cleanPersonName(sent.senderName, 'Facebook Page');
+    const previewUrl = params.url || params.dataUrl || '';
+    appendOptimisticReply(selectedThreadKey, {
+      id: sent.id,
+      senderRole: 'responder',
+      senderId: fbPageId,
+      senderName,
+      text: '',
+      createdTime: sent.createdTime,
+      attachments: previewUrl
+        ? [{ type: params.type, url: previewUrl, name: params.name }]
+        : [],
+    });
+    void recordInteractionReply(activeInteraction.id, {
+      text: params.label,
+      createdTime: sent.createdTime,
+      responderName: senderName,
+      responderId: fbPageId,
+      preserveExistingRepliedAt:
+        activeInteraction.latestSenderRole === 'customer'
+          ? undefined
+          : activeInteraction.repliedAt || undefined,
+    }).catch(() => undefined);
+    if (sent.warnings && sent.warnings.length > 0) {
+      setReplyError(sent.warnings.join(' · '));
+    }
+  };
+
+  const handleImagePicked = async (file: File) => {
+    if (!canReply || uploadingMedia || sendingReply) return;
+    setReplyError(null);
+    setUploadingMedia(true);
+    setUploadProgress(0);
+    try {
+      if (cloudinaryReady) {
+        const uploaded = await uploadMediaToCloudinary({
+          file,
+          filename: file.name || `photo_${Date.now()}.jpg`,
+          kind: 'image',
+          onProgress: setUploadProgress,
+        });
+        await sendAttachmentBlob({
+          type: 'image',
+          url: uploaded.url,
+          name: file.name || 'image.jpg',
+          label: '[រូបភាព]',
+        });
+      } else {
+        const dataUrl = await compressImageToDataUrl(file);
+        await sendAttachmentBlob({
+          type: 'image',
+          dataUrl,
+          name: file.name || 'image.jpg',
+          label: '[រូបភាព]',
+        });
+      }
+    } catch (err) {
+      setReplyError(
+        err instanceof Error ? err.message : 'មិនអាចផ្ញើរូបភាពបានទេ។',
+      );
+    } finally {
+      setUploadingMedia(false);
+      setUploadProgress(0);
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    if (!canReply || isRecording || sendingReply || uploadingMedia) return;
+    setReplyError(null);
+    setShowEmojiPicker(false);
+    setShowBotDrawer(false);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setReplyError('កម្មវិធីរុករកនេះមិនគាំទ្រការថតសំឡេងផ្ទាល់ទេ។');
+      return;
+    }
+
+    stopRecordingStream();
+    cancelRecordingRef.current = false;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+
+      const preferredTypes = [
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+      const recorder = new MediaRecorder(stream, {
+        ...(supportedType ? { mimeType: supportedType } : {}),
+        audioBitsPerSecond: 64000,
+      });
+
+      chunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const shouldCancel = cancelRecordingRef.current;
+        const rawMime = recorder.mimeType || supportedType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: rawMime });
+        stopRecordingStream();
+        if (shouldCancel || blob.size === 0) return;
+
+        setUploadingMedia(true);
+        setUploadProgress(0);
+        try {
+          const ext = rawMime.includes('mp4') ? 'm4a' : rawMime.includes('ogg') ? 'ogg' : 'webm';
+          const fileName = `voice_${Date.now()}.${ext}`;
+          if (cloudinaryReady) {
+            const uploaded = await uploadMediaToCloudinary({
+              file: blob,
+              filename: fileName,
+              kind: 'audio',
+              onProgress: setUploadProgress,
+            });
+            await sendAttachmentBlob({
+              type: 'audio',
+              url: uploaded.url,
+              name: fileName.replace(/\.(webm|ogg)$/i, '.mp3'),
+              label: '[សំឡេង Voice]',
+            });
+          } else {
+            const dataUrl = await readAudioFileToDataUrl(blob, rawMime);
+            await sendAttachmentBlob({
+              type: 'audio',
+              dataUrl,
+              name: fileName,
+              label: '[សំឡេង Voice]',
+            });
+          }
+        } catch (err) {
+          setReplyError(
+            err instanceof Error ? err.message : 'មិនអាចផ្ញើសារសំឡេងបានទេ។',
+          );
+        } finally {
+          setUploadingMedia(false);
+          setUploadProgress(0);
+        }
+      };
+
+      const maxSec = cloudinaryReady ? 180 : 45;
+      recorderRef.current = recorder;
+      recorder.start(250);
+      setIsRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => {
+          const next = s + 1;
+          if (next >= maxSec && recorderRef.current?.state === 'recording') {
+            recorderRef.current.stop();
+          }
+          return next;
+        });
+      }, 1000);
+    } catch {
+      stopRecordingStream();
+      setReplyError('សូមអនុញ្ញាតឱ្យប្រើមីក្រូហ្វូន (Microphone permission) ជាមុនសិន។');
+    }
+  };
+
+  const handleFinishVoiceRecording = (cancel: boolean) => {
+    cancelRecordingRef.current = cancel;
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      recorderRef.current.stop();
+    } else {
+      stopRecordingStream();
+    }
+  };
+
+  const waitWithCountdown = (
+    seconds: number,
+    onTick: (remaining: number) => void,
+    typingParams?: { fbPageId: string; recipientId: string },
+  ): Promise<boolean> => {
+    return new Promise((resolve) => {
+      let remaining = Math.max(0, Math.round(seconds));
+      if (remaining === 0 || botRunCancelRef.current) {
+        resolve(!botRunCancelRef.current);
+        return;
+      }
+      onTick(remaining);
+      let elapsedSec = 0;
+      if (typingParams) {
+        void sendMessengerTypingAction({ ...typingParams, action: 'typing_on' });
+      }
+      const finish = () => {
+        if (botDelayTimerRef.current !== null) {
+          window.clearInterval(botDelayTimerRef.current);
+          botDelayTimerRef.current = null;
+        }
+        botSkipDelayRef.current = null;
+        resolve(!botRunCancelRef.current);
+      };
+      botSkipDelayRef.current = finish;
+      botDelayTimerRef.current = window.setInterval(() => {
+        if (botRunCancelRef.current) {
+          finish();
+          return;
+        }
+        remaining -= 1;
+        elapsedSec += 1;
+        if (remaining <= 0) {
+          finish();
+        } else {
+          if (typingParams && elapsedSec % 15 === 0) {
+            void sendMessengerTypingAction({ ...typingParams, action: 'typing_on' });
+          }
+          onTick(remaining);
+        }
+      }, 1000);
+    });
+  };
+
+  const handleSendBot = async (bot: ChatBot) => {
+    if (sendingReply || activeBotRun || !canReply || !activeInteraction || !selectedThreadKey) {
+      return;
+    }
+    const steps = getBotSteps(bot);
+    if (steps.length === 0) {
+      setReplyError(`Bot «${bot.title}» មិនទាន់មានខ្លឹមសារទេ។`);
+      return;
+    }
+
+    botRunCancelRef.current = false;
+    setSendingReply(true);
+    setReplyError(null);
+    setShowBotDrawer(false);
+    setShowEmojiPicker(false);
+
+    let sentCount = 0;
+    const typingParams =
+      fbPageId && resolvedRecipientId ? { fbPageId, recipientId: resolvedRecipientId } : undefined;
+    let typingSent = false;
+
+    try {
+      for (let i = 0; i < steps.length; i += 1) {
+        if (botRunCancelRef.current) break;
+        const step = steps[i];
+        const delaySec = Math.max(0, Math.round(step.delaySeconds || 0));
+        const label = stepTypeLabel(step.type);
+
+        setActiveBotRun({
+          botId: bot.id,
+          botTitle: bot.title,
+          stepIndex: i,
+          totalSteps: steps.length,
+          stepLabel: label,
+          remainingSec: delaySec,
+          sending: false,
+          sentCount,
+        });
+
+        if (delaySec > 0) {
+          if (typingParams) typingSent = true;
+          const ok = await waitWithCountdown(
+            delaySec,
+            (rem) => {
+              if (!botRunCancelRef.current) {
+                setActiveBotRun((cur) => (cur ? { ...cur, remainingSec: rem } : cur));
+              }
+            },
+            typingParams,
+          );
+          if (!ok || botRunCancelRef.current) break;
+        }
+        if (botRunCancelRef.current) break;
+
+        setActiveBotRun({
+          botId: bot.id,
+          botTitle: bot.title,
+          stepIndex: i,
+          totalSteps: steps.length,
+          stepLabel: label,
+          remainingSec: 0,
+          sending: true,
+          sentCount,
+        });
+
+        const payload = stepToReplyPayload(step);
+        const sent = await sendFacebookReply({
+          fbPageId,
+          interactionType: 'chat',
+          externalId: activeInteraction.externalId,
+          recipientId: resolvedRecipientId,
+          message: payload.message,
+          attachments: payload.attachments,
+        });
+        typingSent = false;
+
+        const atts: ThreadAttachment[] = (sent.sentParts || [])
+          .filter((p) => p.type !== 'text' && p.url)
+          .map((p) => ({
+            type: p.type === 'image' ? 'image' : p.type === 'audio' ? 'audio' : 'video',
+            url: p.url || '',
+            name: p.name,
+          }));
+        const senderName = displayPageName || cleanPersonName(sent.senderName, 'Facebook Page');
+        appendOptimisticReply(selectedThreadKey, {
+          id: sent.id,
+          senderRole: 'responder',
+          senderId: fbPageId,
+          senderName,
+          text: sent.text,
+          createdTime: sent.createdTime,
+          attachments: atts,
+        });
+
+        sentCount += 1;
+        if (sentCount === 1) {
+          void recordInteractionReply(activeInteraction.id, {
+            text: sent.text || `[${label}]`,
+            createdTime: sent.createdTime,
+            responderName: senderName,
+            responderId: fbPageId,
+            preserveExistingRepliedAt:
+              activeInteraction.latestSenderRole === 'customer'
+                ? undefined
+                : activeInteraction.repliedAt || undefined,
+          }).catch(() => undefined);
+        }
+      }
+    } catch (err) {
+      setReplyError(
+        err instanceof Error ? err.message : `មិនអាចផ្ញើ Bot «${bot.title}» បានទេ។`,
+      );
+    } finally {
+      if (typingSent && typingParams) {
+        void sendMessengerTypingAction({ ...typingParams, action: 'typing_off' });
+      }
+      if (botDelayTimerRef.current !== null) {
+        window.clearInterval(botDelayTimerRef.current);
+        botDelayTimerRef.current = null;
+      }
+      botSkipDelayRef.current = null;
+      setActiveBotRun(null);
+      setSendingReply(false);
+    }
+  };
+
+  const availableBots = useMemo(
+    () =>
+      activeInteraction
+        ? chatBots.filter((b) => b.isActive && (!b.pageId || b.pageId === activeInteraction.pageId))
+        : [],
+    [chatBots, activeInteraction],
+  );
+
+  const hasLinkedFbPages = pages.some((p) => p.isActive && Boolean(p.fbPageId));
+
+  return (
+    <div className="flex bg-white lg:rounded-2xl lg:border lg:border-slate-200 overflow-hidden h-[calc(100dvh-4rem)] lg:h-[calc(100dvh-6.25rem)] w-full lg:shadow-xs">
+      {/* LEFT PANE: Messenger-style Inbox List (Chat ONLY) */}
+      <aside
+        className={`${
+          selectedThread ? 'hidden lg:flex' : 'flex'
+        } w-full lg:w-[340px] xl:w-[380px] shrink-0 flex-col border-r border-slate-200 bg-white min-h-0`}
+      >
+        {/* Inbox Header */}
+        <div className="px-4 pt-3.5 pb-2.5 border-b border-slate-100 space-y-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Chat3D className="w-7 h-7 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-slate-900 leading-tight truncate">
+                  Live Chat
+                </h2>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {counts.unreplied > 0
+                    ? `${counts.unreplied} មិនទាន់តប · ${counts.all} សន្ទនា`
+                    : `${counts.all} សន្ទនា Chat`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {fbConnected && hasLinkedFbPages && (
+                <button
+                  type="button"
+                  onClick={() => void onSyncNow(syncDays)}
+                  disabled={syncing}
+                  className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 disabled:opacity-60 transition-colors cursor-pointer"
+                  title="ទាញ Chat ថ្មីពី Facebook"
+                  aria-label="ទាញ Chat ថ្មីពី Facebook"
+                >
+                  <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Search bar (Messenger pill style) */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ស្វែងរកឈ្មោះអតិថិជន ឬសារ..."
+              className="w-full h-10 pl-10 pr-4 text-sm bg-slate-100 border-0 rounded-full text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0084FF]/30"
+            />
+          </div>
+
+          {/* Page filter + Date range (strict click-to-expand) */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {pages.length > 1 && (
+              <select
+                aria-label="ជ្រើសរើស Page"
+                value={selectedPageId}
+                onChange={(e) => setSelectedPageId(e.target.value)}
+                className="h-8 px-2.5 text-xs font-medium bg-slate-100 border-0 rounded-full text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#0084FF]/30 shrink-0 max-w-[140px]"
+              >
+                <option value="all">គ្រប់ Page ({pages.length})</option>
+                {pages.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="inline-flex items-center gap-1 shrink-0">
+              {RANGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => handleSelectDateRange(opt.key)}
+                  className={`h-8 px-2.5 text-xs font-medium rounded-full whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    dateRange === opt.key
+                      ? 'bg-[#0084FF] text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Status Filter Tabs */}
+          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl">
+            {(
+              [
+                { id: 'all', label: `ទាំងអស់ (${counts.all})` },
+                { id: 'unreplied', label: `មិនទាន់តប (${counts.unreplied})` },
+                { id: 'replied', label: `បានតប (${counts.replied})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`h-8 text-xs font-medium rounded-lg transition-colors truncate cursor-pointer ${
+                  statusFilter === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Thread List */}
+        <div className="flex-1 overflow-y-auto overscroll-contain min-h-0">
+          {loading ? (
+            <div className="p-4 space-y-3">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="flex items-center gap-3 animate-pulse">
+                  <div className="w-12 h-12 rounded-full bg-slate-100 shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3.5 bg-slate-100 rounded w-1/2" />
+                    <div className="h-3 bg-slate-100 rounded w-4/5" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : filteredThreads.length === 0 ? (
+            <div className="p-8 text-center space-y-3">
+              <Chat3D className="w-12 h-12 mx-auto opacity-80" />
+              <div className="text-sm font-semibold text-slate-800">
+                មិនទាន់មានសារ Chat ទេ
+              </div>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                {fbConnected
+                  ? 'ទំព័រនេះបង្ហាញតែសារ Messenger Chat ប៉ុណ្ណោះ។ សាកល្បងចុចជ្រើសរើស ៧ ថ្ងៃ ឬទាញទិន្នន័យពី Facebook។'
+                  : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីទទួល និងឆ្លើយតប Chat ផ្ទាល់។'}
+              </p>
+              {!fbConnected && (
+                <button
+                  type="button"
+                  onClick={onNavigatePages}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0084FF] hover:bg-[#0073E6] rounded-full cursor-pointer"
+                >
+                  <Link3D className="w-4 h-4" />
+                  <span>ទៅភ្ជាប់ Facebook</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <ul className="divide-y divide-slate-100/70">
+              {filteredThreads.map((item) => {
+                const isSelected = item.key === selectedThreadKey;
+                const unread = !item.isReplied;
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedThreadKey(item.key)}
+                      className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer min-h-[72px] ${
+                        isSelected
+                          ? 'bg-blue-50/90'
+                          : 'hover:bg-slate-50 active:bg-slate-100'
+                      }`}
+                    >
+                      <div className="relative shrink-0">
+                        <div
+                          className={`w-12 h-12 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                            item.customerName,
+                          )} text-white font-semibold text-sm flex items-center justify-center shadow-xs`}
+                        >
+                          {getInitials(item.customerName)}
+                        </div>
+                        {unread && (
+                          <span
+                            className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#0084FF] ring-2 ring-white"
+                            aria-label="មិនទាន់ឆ្លើយតប"
+                          />
+                        )}
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[15px] truncate ${
+                              unread
+                                ? 'font-bold text-slate-900'
+                                : 'font-semibold text-slate-800'
+                            }`}
+                          >
+                            {item.customerName}
+                          </span>
+                          <span
+                            className={`text-[11px] shrink-0 font-mono tabular-nums ${
+                              unread ? 'text-[#0084FF] font-semibold' : 'text-slate-400'
+                            }`}
+                          >
+                            {formatShortTime(item.sortTime, item.latest.date)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 mt-0.5">
+                          <p
+                            className={`text-[13px] truncate ${
+                              unread ? 'font-medium text-slate-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {item.snippet}
+                          </p>
+                          <ChevronRight className="w-4 h-4 text-slate-300 lg:hidden shrink-0" />
+                        </div>
+
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5 truncate">
+                          <span className="truncate">{item.pageName}</span>
+                          {unread && item.waitLabel && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-red-500 font-medium shrink-0">
+                                រង់ចាំ {item.waitLabel}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </aside>
+
+      {/* RIGHT PANE: Full Messenger Chat View */}
+      <section
+        className={`${
+          selectedThread ? 'flex' : 'hidden lg:flex'
+        } flex-1 flex-col min-w-0 min-h-0 bg-white relative`}
+      >
+        {!selectedThread || !activeInteraction ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <Chat3D className="w-16 h-16 mb-3 opacity-85" />
+            <h3 className="text-base font-semibold text-slate-800">
+              ជ្រើសរើសការសន្ទនា Chat ដើម្បីចាប់ផ្ដើម
+            </h3>
+            <p className="text-xs text-slate-500 mt-1 max-w-xs leading-relaxed">
+              អ្នកអាចអានសារ ឆ្លើយតបអតិថិជន ផ្ញើរូបភាព ថតសំឡេង Voice និងប្រើ Chat Bot ជំនួយបានភ្លាមៗនៅទីនេះ។
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Messenger Chat Top Bar */}
+            <div className="h-[60px] px-2 sm:px-4 border-b border-slate-200 bg-white flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    abortActiveBotRun();
+                    handleFinishVoiceRecording(true);
+                    setSelectedThreadKey(null);
+                  }}
+                  className="lg:hidden w-11 h-11 rounded-full hover:bg-slate-100 active:bg-slate-200 flex items-center justify-center text-[#0084FF] shrink-0 cursor-pointer"
+                  aria-label="ត្រឡប់ទៅបញ្ជី Chat"
+                >
+                  <ArrowLeft className="w-6 h-6" />
+                </button>
+
+                <div className="relative shrink-0">
+                  <div
+                    className={`w-10 h-10 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                      selectedThread.customerName,
+                    )} text-white font-semibold text-xs flex items-center justify-center`}
+                  >
+                    {getInitials(selectedThread.customerName)}
+                  </div>
+                  {!selectedThread.isReplied && (
+                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
+                  )}
+                </div>
+
+                <div className="min-w-0">
+                  <div className="text-[15px] font-bold text-slate-900 truncate leading-tight">
+                    {selectedThread.customerName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate flex items-center gap-1.5">
+                    <span className="truncate">{selectedThread.pageName}</span>
+                    {selectedThread.isReplied ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-emerald-600 font-medium inline-flex items-center gap-0.5 shrink-0">
+                          <CheckCheck className="w-3 h-3" />
+                          បានតប
+                        </span>
+                      </>
+                    ) : selectedThread.waitLabel ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-red-500 font-medium shrink-0">
+                          រង់ចាំ {selectedThread.waitLabel}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {fbConnected && fbPageId && activeInteraction.externalId && (
+                  <button
+                    type="button"
+                    onClick={() => void loadThread(false)}
+                    disabled={loadingThread}
+                    className="w-10 h-10 rounded-full hover:bg-slate-100 flex items-center justify-center text-[#0084FF] disabled:opacity-50 cursor-pointer"
+                    title="ធ្វើបច្ចុប្បន្នភាពសារ"
+                    aria-label="ធ្វើបច្ចុប្បន្នភាពសារ"
+                  >
+                    <RefreshCw className={`w-4.5 h-4.5 ${loadingThread ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+                {externalUrl && (
+                  <a
+                    href={externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-10 h-10 rounded-full hover:bg-slate-100 flex items-center justify-center text-[#0084FF]"
+                    title="បើកមើលលើ Facebook"
+                    aria-label="បើកមើលលើ Facebook"
+                  >
+                    <ExternalLink className="w-4.5 h-4.5" />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {/* Messages Scroll Area */}
+            <div className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 space-y-1.5 min-h-0 bg-white">
+              {!fbConnected && (
+                <div className="mb-3 rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800">
+                  មិនទាន់ភ្ជាប់ Facebook ក្នុង Session នេះទេ — កំពុងបង្ហាញសារដែលបានរក្សាទុក។ សូមភ្ជាប់ Facebook ក្នុង «ការកំណត់» ដើម្បីឆ្លើយតប និងផ្ញើ Voice ផ្ទាល់។
+                </div>
+              )}
+
+              {threadError && (
+                <div className="mb-3 rounded-2xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700">
+                  {threadError}
+                </div>
+              )}
+
+              {loadingThread && displayMessages.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400">
+                  កំពុងទាញសារ...
+                </div>
+              ) : (
+                displayMessages.map((msg, idx) => {
+                  const isOutgoing = msg.senderRole === 'responder';
+                  const prev = displayMessages[idx - 1];
+                  const next = displayMessages[idx + 1];
+                  const samePrev = prev && prev.senderRole === msg.senderRole;
+                  const sameNext = next && next.senderRole === msg.senderRole;
+                  const showTimestamp =
+                    !prev ||
+                    Math.abs(Date.parse(msg.createdTime) - Date.parse(prev.createdTime)) >
+                      15 * 60 * 1000;
+                  const isMediaOnly = !msg.text.trim() && msg.attachments.length > 0;
+                  const bubbleRadius = isOutgoing
+                    ? `${samePrev ? 'rounded-tr-md' : 'rounded-tr-2xl'} ${
+                        sameNext ? 'rounded-br-md' : 'rounded-br-2xl'
+                      } rounded-l-2xl`
+                    : `${samePrev ? 'rounded-tl-md' : 'rounded-tl-2xl'} ${
+                        sameNext ? 'rounded-bl-md' : 'rounded-bl-2xl'
+                      } rounded-r-2xl`;
+
+                  return (
+                    <div key={msg.id} className="space-y-1">
+                      {showTimestamp && msg.createdTime && (
+                        <div className="py-2 text-center text-[11px] font-medium text-slate-400">
+                          {formatExactDateTime(msg.createdTime, activeInteraction.date)}
+                        </div>
+                      )}
+                      <div
+                        className={`flex items-end gap-2 ${
+                          isOutgoing ? 'justify-end' : 'justify-start'
+                        } ${samePrev ? 'mt-0.5' : 'mt-2'}`}
+                      >
+                        {!isOutgoing && (
+                          <div className="w-7 h-7 shrink-0">
+                            {!sameNext && (
+                              <div
+                                className={`w-7 h-7 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                                  selectedThread.customerName,
+                                )} text-white text-[10px] font-semibold flex items-center justify-center`}
+                              >
+                                {getInitials(selectedThread.customerName)}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div
+                          className={`max-w-[78%] sm:max-w-[68%] flex flex-col gap-1 ${
+                            isOutgoing ? 'items-end' : 'items-start'
+                          }`}
+                        >
+                          {msg.text.trim() && (
+                            <div
+                              className={`px-3.5 py-2 text-[14px] leading-relaxed whitespace-pre-wrap break-words ${bubbleRadius} ${
+                                isOutgoing
+                                  ? 'bg-[#0084FF] text-white'
+                                  : 'bg-[#F0F2F5] text-slate-900'
+                              }`}
+                            >
+                              {msg.text}
+                            </div>
+                          )}
+                          {msg.attachments.map((att, aIdx) => (
+                            <div key={`${msg.id}_att_${aIdx}`} className={isMediaOnly ? '' : 'mt-0.5'}>
+                              <ChatBubbleAttachment
+                                msgId={msg.id}
+                                att={att}
+                                interaction={activeInteraction}
+                                isOutgoing={isOutgoing}
+                                onPreviewMedia={onPreviewMedia}
+                                resolveFreshAudioUrl={
+                                  fbConnected && fbPageId && activeInteraction.externalId
+                                    ? async () => {
+                                        const fresh = await fetchFacebookThread({
+                                          fbPageId,
+                                          interactionType: 'chat',
+                                          externalId: activeInteraction.externalId,
+                                          actorId: activeInteraction.actorId || undefined,
+                                        });
+                                        const match = fresh.messages.find((m) => m.id === msg.id);
+                                        return match?.attachments[aIdx]?.url || att.url;
+                                      }
+                                    : undefined
+                                }
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Active Bot Sequence Progress Strip */}
+            {activeBotRun && (
+              <div className="px-3 sm:px-4 py-2 bg-indigo-50 border-t border-indigo-200 flex items-center justify-between gap-2 text-xs shrink-0">
+                <div className="flex items-center gap-2 min-w-0 text-indigo-900">
+                  <Bot className="w-4 h-4 text-indigo-600 shrink-0 animate-pulse" />
+                  <span className="font-semibold truncate">
+                    {activeBotRun.botTitle} ({activeBotRun.stepIndex + 1}/{activeBotRun.totalSteps})
+                  </span>
+                  <span className="text-indigo-600 shrink-0 font-mono">
+                    {activeBotRun.sending
+                      ? 'កំពុងផ្ញើ...'
+                      : activeBotRun.remainingSec > 0
+                        ? `រង់ចាំ ${activeBotRun.remainingSec}s`
+                        : activeBotRun.stepLabel}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {activeBotRun.remainingSec > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (botDelayTimerRef.current !== null) {
+                          window.clearInterval(botDelayTimerRef.current);
+                          botDelayTimerRef.current = null;
+                        }
+                        if (botSkipDelayRef.current) {
+                          const r = botSkipDelayRef.current;
+                          botSkipDelayRef.current = null;
+                          r();
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-full bg-indigo-600 text-white font-medium text-[11px] cursor-pointer"
+                    >
+                      ផ្ញើភ្លាម
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={abortActiveBotRun}
+                    className="px-2.5 py-1 rounded-full bg-white border border-indigo-200 text-red-600 font-medium text-[11px] cursor-pointer"
+                  >
+                    បញ្ឈប់
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Inline Upload Progress */}
+            {uploadingMedia && (
+              <div className="px-4 py-1.5 bg-blue-50 border-t border-blue-100 text-xs text-blue-700 flex items-center justify-between shrink-0">
+                <span>កំពុងផ្ញើឯកសារ / Voice...</span>
+                <span className="font-mono font-semibold">
+                  {uploadProgress > 0 ? `${uploadProgress}%` : '...'}
+                </span>
+              </div>
+            )}
+
+            {/* Inline Reply Error */}
+            {replyError && (
+              <div className="px-3 sm:px-4 py-2 bg-red-50 border-t border-red-200 flex items-center justify-between gap-2 text-xs text-red-700 shrink-0">
+                <span className="truncate">{replyError}</span>
+                <button
+                  type="button"
+                  onClick={() => setReplyError(null)}
+                  className="p-1 text-red-500 hover:text-red-800 shrink-0 cursor-pointer"
+                  aria-label="បិទសារ Error"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Chat Bot Quick-Send Drawer (slides cleanly above composer) */}
+            {showBotDrawer && (
+              <div className="border-t border-slate-200 bg-slate-50 px-3 sm:px-4 py-3 max-h-[240px] overflow-y-auto shrink-0">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Bot3D className="w-4 h-4" />
+                    <span>Chat Bot ជំនួយ ({availableBots.length})</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onNavigateChatBots}
+                      className="text-[11px] font-medium text-[#0084FF] hover:underline cursor-pointer"
+                    >
+                      គ្រប់គ្រង Bot
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBotDrawer(false)}
+                      className="p-1 rounded-full hover:bg-slate-200 text-slate-500 cursor-pointer"
+                      aria-label="បិទផ្ទាំង Bot"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                {availableBots.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-500">
+                    មិនទាន់មាន Chat Bot សកម្មសម្រាប់ Page នេះទេ។
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {availableBots.map((bot) => {
+                      const steps = getBotSteps(bot);
+                      const delaySec = getTotalSequenceDelaySeconds(steps);
+                      return (
+                        <button
+                          key={bot.id}
+                          type="button"
+                          disabled={!canReply || sendingReply || Boolean(activeBotRun)}
+                          onClick={() => void handleSendBot(bot)}
+                          className="p-2.5 rounded-xl bg-white border border-slate-200 hover:border-[#0084FF] active:scale-[0.99] disabled:opacity-50 text-left flex items-center gap-2.5 transition-all cursor-pointer"
+                        >
+                          <span className="w-9 h-9 rounded-lg bg-slate-100 flex items-center justify-center text-lg shrink-0">
+                            {bot.emoji || '🤖'}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-slate-900 truncate">
+                              {bot.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5 truncate">
+                              <span>{steps.length} ជំហាន</span>
+                              {delaySec > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>{formatDelayKhmer(delaySec)}</span>
+                                </>
+                              )}
+                              {steps.some((s) => s.type === 'audio') && (
+                                <Mic className="w-3 h-3 text-purple-600 shrink-0" />
+                              )}
+                              {steps.some((s) => s.type === 'image') && (
+                                <Image3D className="w-3 h-3 shrink-0" />
+                              )}
+                              {steps.some((s) => s.type === 'video') && (
+                                <Video3D className="w-3 h-3 shrink-0" />
+                              )}
+                            </div>
+                          </div>
+                          <Send className="w-4 h-4 text-[#0084FF] shrink-0" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Quick Emoji Picker */}
+            {showEmojiPicker && (
+              <div className="border-t border-slate-200 bg-white px-3 py-2 flex flex-wrap gap-1.5 max-h-[120px] overflow-y-auto shrink-0">
+                {QUICK_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      setReplyText((prev) => `${prev}${emoji}`);
+                      textareaRef.current?.focus();
+                    }}
+                    className="w-9 h-9 rounded-lg hover:bg-slate-100 flex items-center justify-center text-xl cursor-pointer"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Messenger-style Sticky Bottom Composer Bar */}
+            <div className="border-t border-slate-200 bg-white px-2 sm:px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shrink-0">
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleImagePicked(file);
+                }}
+              />
+
+              {isRecording ? (
+                /* Active Voice Recording Bar (Messenger Style) */
+                <div className="flex items-center gap-2 h-11 px-1">
+                  <button
+                    type="button"
+                    onClick={() => handleFinishVoiceRecording(true)}
+                    className="w-10 h-10 rounded-full bg-slate-100 hover:bg-red-50 text-red-600 flex items-center justify-center shrink-0 cursor-pointer"
+                    aria-label="បោះបង់ការថតសំឡេង"
+                  >
+                    <Trash2 className="w-5 h-5" />
+                  </button>
+
+                  <div className="flex-1 h-10 rounded-full bg-[#0084FF] text-white px-3.5 flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-red-400 animate-ping shrink-0" />
+                      <span className="text-xs font-medium truncate">កំពុងថតសំឡេង...</span>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                      {[10, 18, 12, 22, 14, 20, 11].map((h, i) => (
+                        <span
+                          key={i}
+                          className="w-0.5 bg-white/85 rounded-full animate-pulse"
+                          style={{ height: `${h}px`, animationDelay: `${i * 80}ms` }}
+                        />
+                      ))}
+                    </div>
+                    <span className="font-mono tabular-nums text-xs font-semibold shrink-0">
+                      {formatRecSeconds(recordSeconds)}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleFinishVoiceRecording(false)}
+                    className="w-10 h-10 rounded-full bg-[#0084FF] hover:bg-[#0073E6] text-white flex items-center justify-center shrink-0 shadow-xs cursor-pointer"
+                    aria-label="បញ្ឈប់ និងផ្ញើសំឡេង Voice"
+                  >
+                    <Square className="w-4 h-4 fill-current" />
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleSendText(e)} className="flex items-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEmojiPicker(false);
+                      setShowBotDrawer((v) => !v);
+                    }}
+                    className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                      showBotDrawer
+                        ? 'bg-indigo-100 text-indigo-700'
+                        : 'text-[#0084FF] hover:bg-slate-100'
+                    }`}
+                    title="Chat Bot ជំនួយ"
+                    aria-label="បើក Chat Bot ជំនួយ"
+                  >
+                    <Bot className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!canReply || uploadingMedia || sendingReply}
+                    onClick={() => imageInputRef.current?.click()}
+                    className="w-10 h-10 rounded-full text-[#0084FF] hover:bg-slate-100 disabled:opacity-40 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                    title="ផ្ញើរូបភាព"
+                    aria-label="ផ្ញើរូបភាព"
+                  >
+                    <ImageIcon className="w-5 h-5" />
+                  </button>
+
+                  <div className="flex-1 flex items-end bg-[#F0F2F5] rounded-[22px] pl-3.5 pr-1 py-1 min-w-0">
+                    <textarea
+                      ref={textareaRef}
+                      rows={1}
+                      value={replyText}
+                      disabled={!canReply || sendingReply}
+                      onChange={(e) => {
+                        setReplyText(e.target.value);
+                        e.target.style.height = 'auto';
+                        e.target.style.height = `${Math.min(e.target.scrollHeight, 108)}px`;
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && typeof window !== 'undefined' && window.innerWidth >= 1024) {
+                          e.preventDefault();
+                          void handleSendText();
+                        }
+                      }}
+                      placeholder={
+                        canReply
+                          ? 'សរសេរសារ...'
+                          : fbConnected
+                            ? 'មិនអាចឆ្លើយតបបានទេ'
+                            : 'ភ្ជាប់ Facebook ជាមុន'
+                      }
+                      className="flex-1 bg-transparent border-0 text-[15px] leading-6 text-slate-900 placeholder:text-slate-500 resize-none focus:outline-none py-1 max-h-[108px] disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBotDrawer(false);
+                        setShowEmojiPicker((v) => !v);
+                      }}
+                      className="w-8 h-8 rounded-full text-[#0084FF] hover:bg-slate-200/70 flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label="Emoji"
+                    >
+                      <Smile className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  {replyText.trim().length > 0 ? (
+                    <button
+                      type="submit"
+                      disabled={!canReply || sendingReply}
+                      className="w-10 h-10 rounded-full bg-[#0084FF] hover:bg-[#0073E6] active:scale-95 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-xs transition-all cursor-pointer"
+                      aria-label="ផ្ញើសារ"
+                    >
+                      <Send className="w-4.5 h-4.5 translate-x-[1px]" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!canReply || uploadingMedia || sendingReply}
+                      onClick={() => void startVoiceRecording()}
+                      className="w-10 h-10 rounded-full bg-[#0084FF] hover:bg-[#0073E6] active:scale-95 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-xs transition-all cursor-pointer"
+                      title="ថតសំឡេង Voice"
+                      aria-label="ថតសំឡេង Voice"
+                    >
+                      <Mic className="w-5 h-5" />
+                    </button>
+                  )}
+                </form>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

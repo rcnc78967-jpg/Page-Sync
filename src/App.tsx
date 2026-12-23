@@ -28,6 +28,7 @@ import {
   type MediaPreviewRequest,
 } from './components/InteractionContentCell';
 import { InteractionsView } from './components/InteractionsView';
+import { LiveChatView } from './components/LiveChatView';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { PageFormModal } from './components/PageFormModal';
@@ -118,6 +119,7 @@ import type {
 
 type ActiveTab =
   | 'overview'
+  | 'live-chat'
   | 'page-summary'
   | 'auto-reports'
   | 'responder-report'
@@ -189,6 +191,7 @@ function saveDismissedAlertIds(uid: string, ids: Set<string>): void {
 
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => ReactNode }[] = [
   { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ', icon: Dashboard3D },
+  { id: 'live-chat', label: 'Live Chat', icon: Chat3D },
   { id: 'page-summary', label: 'សង្ខេបតាម Page នីមួយៗ', icon: Briefcase3D },
   { id: 'auto-reports', label: 'របាយការណ៍ថ្ងៃថ្មី', icon: Zap3D },
   { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប', icon: Clock3D },
@@ -320,6 +323,7 @@ function WorkspaceShell() {
   const [conversationDetailItem, setConversationDetailItem] = useState<PageInteraction | null>(
     null,
   );
+  const [liveChatInitialItem, setLiveChatInitialItem] = useState<PageInteraction | null>(null);
   const [mediaPreview, setMediaPreview] = useState<MediaPreviewRequest | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<
@@ -1779,8 +1783,14 @@ function WorkspaceShell() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
-          {newChatAlertBanner && (
+        <main
+          className={
+            activeTab === 'live-chat'
+              ? 'flex-1 p-0 lg:p-4 max-w-none w-full mx-auto min-h-0'
+              : 'flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto'
+          }
+        >
+          {newChatAlertBanner && activeTab !== 'live-chat' && (
             <div className="mb-5 animate-card-in rounded-xl border border-blue-300 bg-gradient-to-r from-blue-50 via-white to-purple-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="relative shrink-0">
@@ -1801,7 +1811,8 @@ function WorkspaceShell() {
                 <button
                   type="button"
                   onClick={() => {
-                    setConversationDetailItem(newChatAlertBanner.interaction);
+                    setLiveChatInitialItem(newChatAlertBanner.interaction);
+                    setActiveTab('live-chat');
                     setNewChatAlertBanner(null);
                   }}
                   className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"
@@ -1817,6 +1828,25 @@ function WorkspaceShell() {
                 </button>
               </div>
             </div>
+          )}
+
+          {activeTab === 'live-chat' && (
+            <LiveChatView
+              pages={pages}
+              interactions={interactions}
+              chatBots={chatBots}
+              loading={loadingData}
+              fbConnected={Boolean(fbStatus?.connected)}
+              syncing={syncing}
+              liveSyncEnabled={liveSyncEnabled}
+              initialInteraction={liveChatInitialItem}
+              onClearInitialInteraction={() => setLiveChatInitialItem(null)}
+              onSyncNow={handleSyncNow}
+              onAutoSyncRange={ensureRangeSynced}
+              onNavigatePages={() => setActiveTab('pages')}
+              onNavigateChatBots={() => setActiveTab('chatbots')}
+              onPreviewMedia={setMediaPreview}
+            />
           )}
 
           {activeTab === 'overview' && (

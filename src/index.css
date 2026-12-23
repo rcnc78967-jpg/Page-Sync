@@ -597,3 +597,17 @@ html.dark textarea::placeholder {
 html.dark .text-white {
   color: #ffffff !important;
 }
+
+/* Messenger-style Live Chat incoming bubble & composer pill in dark mode */
+html.dark .bg-\[\#F0F2F5\] {
+  background-color: #1f2f4a !important;
+}
+
+/* Hide scrollbars on horizontal mobile pill strips while preserving touch scroll */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
