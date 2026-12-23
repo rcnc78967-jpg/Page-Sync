@@ -470,15 +470,6 @@ function WorkspaceShell() {
       (err) => setFirestoreError(err),
     );
 
-    const unsubReports = subscribeDailyReports(
-      uid,
-      (nextReports) => {
-        setReports(nextReports);
-        setReportsLoaded(true);
-      },
-      (err) => setFirestoreError(err),
-    );
-
     const unsubChatBots = subscribeChatBots(
       uid,
       (nextBots) => {
@@ -490,13 +481,12 @@ function WorkspaceShell() {
 
     return () => {
       unsubPages();
-      unsubReports();
       unsubChatBots();
     };
   }, [authReady, uid, hasWorkspaceAccess]);
 
-  // Separate dynamic-window listeners for pageInteractions & missedSlaAlerts (default 1 day)
-  // so expanding to 7d/14d/30d/month never re-reads pages, dailyReports, or chatBots.
+  // Separate dynamic-window listeners for dailyReports, pageInteractions & missedSlaAlerts (strictly default 1 day)
+  // so opening/refreshing only reads the last 1 day, and expanding to 7d/14d/30d/month never re-reads pages or chatBots.
   useEffect(() => {
     if (!authReady || !uid || !hasWorkspaceAccess) {
       return;
@@ -505,6 +495,16 @@ function WorkspaceShell() {
     const effectiveDays = Math.max(1, Math.min(31, loadedRangeDays));
     const minDate = getDateDaysAgo(effectiveDays - 1);
     const windowOptions = { minDate, rangeDays: effectiveDays };
+
+    const unsubReports = subscribeDailyReports(
+      uid,
+      windowOptions,
+      (nextReports) => {
+        setReports(nextReports);
+        setReportsLoaded(true);
+      },
+      (err) => setFirestoreError(err),
+    );
 
     const unsubInteractions = subscribePageInteractions(
       uid,
@@ -527,6 +527,7 @@ function WorkspaceShell() {
     );
 
     return () => {
+      unsubReports();
       unsubInteractions();
       unsubMissedAlerts();
     };
@@ -957,13 +958,14 @@ function WorkspaceShell() {
   );
 
   const expandLoadedRange = useCallback((days: number) => {
-    if (days <= 2) return;
+    if (days <= 1) return;
     const clamped = Math.max(1, Math.min(31, Math.round(days)));
     setLoadedRangeDays((prev) => (clamped > prev ? clamped : prev));
   }, []);
 
   const ensureRangeSynced = useCallback(
     (days: number, pageId?: string) => {
+      if (days <= 1) return;
       expandLoadedRange(days);
       if (!uid || !fbStatus?.connected || !pagesLoaded || !reportsLoaded || !interactionsLoaded) {
         return;
@@ -980,13 +982,6 @@ function WorkspaceShell() {
         if (importingFbIdsRef.current.has(p.fbPageId)) return false;
         const mem = maxSyncedWindowRef.current.get(p.id);
         if (mem && nowMs - mem.syncedAtMs < AUTO_SYNC_TTL_MS && mem.days >= days) {
-          return false;
-        }
-        const hasInteractions = interactionsRef.current.some((i) => i.pageId === p.id);
-        const lastSyncMs = p.lastSyncedAt ? Date.parse(p.lastSyncedAt) : NaN;
-        const syncedRecently = !Number.isNaN(lastSyncMs) && nowMs - lastSyncMs < AUTO_SYNC_TTL_MS;
-        if (days <= 2 && syncedRecently && hasInteractions) {
-          maxSyncedWindowRef.current.set(p.id, { days: 2, syncedAtMs: lastSyncMs });
           return false;
         }
         return true;
@@ -1043,7 +1038,7 @@ function WorkspaceShell() {
         (p) => p.isActive && p.autoSyncEnabled && fbIds.includes(p.fbPageId),
       );
       if (targetPages.length > 0) {
-        void runSyncForPages(targetPages, 2, true, true);
+        void runSyncForPages(targetPages, 1, true, true);
       }
     };
 
@@ -1117,20 +1112,20 @@ function WorkspaceShell() {
 
       if (missingInteractionsPages.length > 0) {
         for (const p of missingInteractionsPages) {
-          maxSyncedWindowRef.current.set(p.id, { days: 2, syncedAtMs: nowMs });
+          maxSyncedWindowRef.current.set(p.id, { days: 1, syncedAtMs: nowMs });
         }
-        void runSyncForPages(missingInteractionsPages, 2, true, false);
+        void runSyncForPages(missingInteractionsPages, 1, true, false);
       }
 
       if (dailyRefreshPages.length > 0) {
         for (const p of dailyRefreshPages) {
           const prev = maxSyncedWindowRef.current.get(p.id);
           maxSyncedWindowRef.current.set(p.id, {
-            days: Math.max(2, prev?.days ?? 2),
+            days: Math.max(1, prev?.days ?? 1),
             syncedAtMs: nowMs,
           });
         }
-        void runSyncForPages(dailyRefreshPages, 2, true, true);
+        void runSyncForPages(dailyRefreshPages, 1, true, true);
       }
     };
 
@@ -1182,7 +1177,7 @@ function WorkspaceShell() {
       liveTickInFlightRef.current = true;
       const startedAt = Date.now();
       try {
-        await runSyncForPages(activeAuto, 2, true, true);
+        await runSyncForPages(activeAuto, 1, true, true);
       } finally {
         liveTickInFlightRef.current = false;
         const elapsed = Date.now() - startedAt;
@@ -1467,7 +1462,7 @@ function WorkspaceShell() {
       const imported = await importOrLinkSingleFbPage(fbPage);
       if (imported) {
         void subscribeFacebookWebhooks([imported.fbPageId]).catch(() => undefined);
-        await runSyncForPages([imported], 2, false);
+        await runSyncForPages([imported], 1, false);
       }
     } finally {
       importingFbIdsRef.current.delete(fbPage.id);
@@ -1492,7 +1487,7 @@ function WorkspaceShell() {
         if (fbIds.length > 0) {
           void subscribeFacebookWebhooks(fbIds).catch(() => undefined);
         }
-        await runSyncForPages(importedPages, 2, false);
+        await runSyncForPages(importedPages, 1, false);
       }
     } finally {
       for (const fbPage of toImport) {
@@ -1530,7 +1525,7 @@ function WorkspaceShell() {
         (p) => p.isActive && Boolean(p.fbPageId) && p.autoSyncEnabled,
       );
       if (activeAuto.length > 0) {
-        void runSyncForPages(activeAuto, 2, true, true);
+        void runSyncForPages(activeAuto, 1, true, true);
       }
     }
   };

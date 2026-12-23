@@ -472,7 +472,7 @@ export function FacebookConnectPanel({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void onSyncNow(2)}
+              onClick={() => void onSyncNow(1)}
               disabled={syncing}
               className="btn-animated inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 shadow-sm"
             >

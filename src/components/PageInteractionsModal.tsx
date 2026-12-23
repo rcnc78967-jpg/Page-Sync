@@ -114,12 +114,15 @@ export function PageInteractionsModal({
   }, [page?.id, focusDate]);
 
   const { start, end } = useMemo(() => getDateRangeBounds(dateRange), [dateRange]);
-  const daysToSync = dateRange === '1d' ? 2 : getDaysCountForRange(dateRange);
+  const daysToSync = getDaysCountForRange(dateRange);
 
-  useEffect(() => {
-    if (!page || !onAutoSyncPageRange) return;
-    onAutoSyncPageRange(page, daysToSync);
-  }, [page, fbConnected, daysToSync, onAutoSyncPageRange]);
+  const handleSelectDateRange = (nextRange: DateRangeKey) => {
+    setSpecificDate(null);
+    setDateRange(nextRange);
+    if (nextRange !== '1d' && page && onAutoSyncPageRange) {
+      onAutoSyncPageRange(page, getDaysCountForRange(nextRange));
+    }
+  };
 
   const pageInteractionsInRange = useMemo(() => {
     if (!page) return [];
@@ -304,10 +307,7 @@ export function PageInteractionsModal({
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => {
-                    setSpecificDate(null);
-                    setDateRange(opt.key);
-                  }}
+                  onClick={() => handleSelectDateRange(opt.key)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                     !specificDate && dateRange === opt.key
                       ? 'bg-white text-slate-900 shadow-xs'

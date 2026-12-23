@@ -90,54 +90,6 @@ export function subscribePages(
   );
 }
 
-export function subscribeDailyReports(
-  uid: string,
-  onData: (reports: DailyReport[]) => void,
-  onError: (err: Error) => void,
-): Unsubscribe {
-  const q = query(
-    collection(db, REPORTS_COLLECTION),
-    where('ownerId', '==', uid),
-    limit(500),
-  );
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: DailyReport[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const rawSource = d.syncSource === 'facebook' ? 'facebook' : 'manual';
-        return {
-          id: docSnap.id,
-          ownerId: String(d.ownerId ?? ''),
-          pageId: String(d.pageId ?? ''),
-          pageName: String(d.pageName ?? ''),
-          date: String(d.date ?? ''),
-          chatCount: Number(d.chatCount ?? 0),
-          commentCount: Number(d.commentCount ?? 0),
-          note: String(d.note ?? ''),
-          syncSource: rawSource,
-          createdAt: d.createdAt ?? null,
-          updatedAt: d.updatedAt ?? null,
-        };
-      });
-      items.sort((a, b) => {
-        const dateCmp = b.date.localeCompare(a.date);
-        if (dateCmp !== 0) return dateCmp;
-        return a.pageName.localeCompare(b.pageName, 'km');
-      });
-      onData(items);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, REPORTS_COLLECTION);
-      } catch (wrapped) {
-        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-      }
-    },
-  );
-}
-
 export interface DateWindowOptions {
   minDate: string;
   rangeDays: number;
@@ -148,6 +100,110 @@ function getLimitForRangeDays(rangeDays: number): number {
   if (rangeDays <= 7) return 500;
   if (rangeDays <= 14) return 750;
   return 1000;
+}
+
+function getReportLimitForRangeDays(rangeDays: number): number {
+  if (rangeDays <= 1) return 100;
+  if (rangeDays <= 7) return 200;
+  if (rangeDays <= 14) return 350;
+  return 500;
+}
+
+function mapDailyReportDoc(id: string, d: DocumentData): DailyReport {
+  const rawSource = d.syncSource === 'facebook' ? 'facebook' : 'manual';
+  return {
+    id,
+    ownerId: String(d.ownerId ?? ''),
+    pageId: String(d.pageId ?? ''),
+    pageName: String(d.pageName ?? ''),
+    date: String(d.date ?? ''),
+    chatCount: Number(d.chatCount ?? 0),
+    commentCount: Number(d.commentCount ?? 0),
+    note: String(d.note ?? ''),
+    syncSource: rawSource,
+    createdAt: d.createdAt ?? null,
+    updatedAt: d.updatedAt ?? null,
+  };
+}
+
+function sortDailyReports(items: DailyReport[]): DailyReport[] {
+  items.sort((a, b) => {
+    const dateCmp = b.date.localeCompare(a.date);
+    if (dateCmp !== 0) return dateCmp;
+    return a.pageName.localeCompare(b.pageName, 'km');
+  });
+  return items;
+}
+
+export function subscribeDailyReports(
+  uid: string,
+  options: DateWindowOptions,
+  onData: (reports: DailyReport[]) => void,
+  onError: (err: Error) => void,
+): Unsubscribe {
+  const maxDocs = getReportLimitForRangeDays(options.rangeDays);
+  const indexedQuery = query(
+    collection(db, REPORTS_COLLECTION),
+    where('ownerId', '==', uid),
+    where('date', '>=', options.minDate),
+    limit(maxDocs),
+  );
+
+  let active = true;
+  let fallbackUnsub: Unsubscribe | null = null;
+
+  const primaryUnsub = onSnapshot(
+    indexedQuery,
+    (snapshot) => {
+      const items = snapshot.docs.map((docSnap) =>
+        mapDailyReportDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+      );
+      onData(sortDailyReports(items));
+    },
+    (error) => {
+      if (isMissingIndexError(error) && active) {
+        console.warn(
+          '[Firestore] Missing composite index (ownerId, date) on dailyReports; falling back to single-field query until index is created.',
+          error,
+        );
+        const fallbackQuery = query(
+          collection(db, REPORTS_COLLECTION),
+          where('ownerId', '==', uid),
+          limit(500),
+        );
+        fallbackUnsub = onSnapshot(
+          fallbackQuery,
+          (snapshot) => {
+            const items = snapshot.docs
+              .map((docSnap) =>
+                mapDailyReportDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+              )
+              .filter((item) => !item.date || item.date >= options.minDate);
+            onData(sortDailyReports(items));
+          },
+          (fallbackError) => {
+            try {
+              handleFirestoreError(fallbackError, OperationType.LIST, REPORTS_COLLECTION);
+            } catch (wrapped) {
+              onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+            }
+          },
+        );
+        return;
+      }
+      try {
+        handleFirestoreError(error, OperationType.LIST, REPORTS_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+
+  return () => {
+    active = false;
+    primaryUnsub();
+    if (fallbackUnsub) fallbackUnsub();
+  };
 }
 
 function isMissingIndexError(error: unknown): boolean {

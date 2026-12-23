@@ -141,12 +141,18 @@ export function InteractionsView({
     () => pages.some((p) => p.isActive && Boolean(p.fbPageId)),
     [pages],
   );
-  const syncDays = dateRange === '1d' ? 2 : getDaysCountForRange(dateRange);
+  const syncDays = getDaysCountForRange(dateRange);
   const activeRangeLabel = RANGE_OPTIONS.find((r) => r.key === dateRange)?.label ?? '';
 
-  useEffect(() => {
-    onAutoSyncRange(syncDays, selectedPageId !== 'all' ? selectedPageId : undefined);
-  }, [fbConnected, hasLinkedFbPages, syncDays, selectedPageId, onAutoSyncRange]);
+  const handleSelectDateRange = (nextRange: DateRangeKey) => {
+    setDateRange(nextRange);
+    if (nextRange !== '1d') {
+      onAutoSyncRange(
+        getDaysCountForRange(nextRange),
+        selectedPageId !== 'all' ? selectedPageId : undefined,
+      );
+    }
+  };
 
   const pagesById = useMemo(() => {
     const map = new Map<string, FacebookPage>();
@@ -348,7 +354,7 @@ export function InteractionsView({
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => setDateRange(opt.key)}
+                  onClick={() => handleSelectDateRange(opt.key)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                     dateRange === opt.key
                       ? 'bg-white text-slate-900 shadow-xs'

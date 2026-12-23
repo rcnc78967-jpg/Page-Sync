@@ -1,6 +1,14 @@
 {
   "indexes": [
     {
+      "collectionGroup": "dailyReports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "ownerId", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "pageInteractions",
       "queryScope": "COLLECTION",
       "fields": [
