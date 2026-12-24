@@ -516,7 +516,7 @@ function WorkspaceShell() {
       uid,
       windowOptions,
       (nextInteractions) => {
-        setInteractions(nextInteractions);
+        setInteractions(nextInteractions.filter((i) => i.interactionType === 'chat'));
         setInteractionsLoaded(true);
       },
       (err) => setFirestoreError(err),
@@ -526,7 +526,7 @@ function WorkspaceShell() {
       uid,
       windowOptions,
       (nextAlerts) => {
-        setMissedAlerts(nextAlerts);
+        setMissedAlerts(nextAlerts.filter((a) => a.interactionType === 'chat'));
         setMissedAlertsLoaded(true);
       },
       (err) => setFirestoreError(err),
@@ -782,8 +782,6 @@ function WorkspaceShell() {
             let totalSavedInteractions = 0;
             let anyChatUnavailable = false;
             let firstChatError: string | undefined;
-            let anyCommentUnavailable = false;
-            let firstCommentError: string | undefined;
             const allErrors: Array<{ fbPageId: string; message: string }> = [];
             let latestSyncedAt = '';
 
@@ -804,14 +802,6 @@ function WorkspaceShell() {
                   firstChatError = resp.results.find(
                     (r) => r.chatSynced === false && r.chatError,
                   )?.chatError;
-                }
-              }
-              if (resp.results.some((r) => r.commentSynced === false)) {
-                anyCommentUnavailable = true;
-                if (!firstCommentError) {
-                  firstCommentError = resp.results.find(
-                    (r) => r.commentSynced === false && r.commentError,
-                  )?.commentError;
                 }
               }
 
@@ -850,23 +840,23 @@ function WorkspaceShell() {
                 };
                 for (const item of interactionsRef.current) {
                   if (!activePageIdSet.has(item.pageId)) continue;
+                  if (item.interactionType !== 'chat') continue;
                   const bucket = ensureBucket(`${item.pageId}_${item.date}`);
-                  if (item.interactionType === 'chat') bucket.chatIds.add(item.externalId);
-                  else bucket.commentIds.add(item.externalId);
+                  bucket.chatIds.add(item.externalId);
                 }
                 for (const item of resp.interactions ?? []) {
+                  if (item.interactionType !== 'chat') continue;
                   const pageId = activePageByFbId.get(item.fbPageId);
                   if (!pageId) continue;
                   const fullId = `${pageId}_${item.externalId}`.slice(0, 128);
                   if (isAuto && deletedInteractionIdsRef.current.has(fullId)) continue;
                   const bucket = ensureBucket(`${pageId}_${item.date}`);
-                  if (item.interactionType === 'chat') bucket.chatIds.add(item.externalId);
-                  else bucket.commentIds.add(item.externalId);
+                  bucket.chatIds.add(item.externalId);
                 }
                 for (const [reportKey, bucket] of seenKeysByReport.entries()) {
                   knownInteractionCounts.set(reportKey, {
                     chat: bucket.chatIds.size,
-                    comment: bucket.commentIds.size,
+                    comment: 0,
                   });
                 }
 
@@ -922,21 +912,13 @@ function WorkspaceShell() {
                 setSyncMessage(
                   `បានទាញទិន្នន័យជោគជ័យ (${totalResultCount} ថ្ងៃ · របាយការណ៍ថ្មី ${totalUpdatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${totalSavedInteractions}) ប៉ុន្តែមាន ${allErrors.length} Page មានបញ្ហា៖ ${allErrors[0].message}`,
                 );
-              } else if (anyChatUnavailable && anyCommentUnavailable) {
-                setSyncMessage(
-                  `មិនទាន់អាចទាញទាំង Chat និង Comment បានទេ${firstCommentError || firstChatError ? ` [${[firstCommentError, firstChatError].filter(Boolean).join(' · ')}]` : ''} — សូមពិនិត្យសិទ្ធិ pages_messaging និង pages_read_user_content នៅលើ Meta App។`,
-                );
-              } else if (anyCommentUnavailable) {
-                setSyncMessage(
-                  `បានទាញទិន្នន័យ Chat ពី Facebook ជោគជ័យ (${totalResultCount} ថ្ងៃ · របាយការណ៍ថ្មី ${totalUpdatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${totalSavedInteractions})។ ចំណាំ៖ មិនទាន់អាចទាញទិន្នន័យ Comment (pages_read_user_content / pages_read_engagement) បានទេ${firstCommentError ? ` [${firstCommentError}]` : ''} — សូមចុច «ផ្ដាច់ Facebook» រួចភ្ជាប់ម្ដងទៀត និងពិនិត្យសិទ្ធិក្នុង Meta App។`,
-                );
               } else if (anyChatUnavailable) {
                 setSyncMessage(
-                  `បានទាញទិន្នន័យ Comment ពី Facebook ជោគជ័យ (${totalResultCount} ថ្ងៃ · របាយការណ៍ថ្មី ${totalUpdatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${totalSavedInteractions})។ ចំណាំ៖ មិនទាន់អាចទាញទិន្នន័យ Chat (pages_messaging) បានទេ${firstChatError ? ` [${firstChatError}]` : ''} — សូមចុច «ផ្ដាច់ Facebook» រួចភ្ជាប់ម្ដងទៀត ដើម្បីផ្ដល់សិទ្ធិ pages_messaging។`,
+                  `មិនទាន់អាចទាញទិន្នន័យ Chat (pages_messaging) បានទេ${firstChatError ? ` [${firstChatError}]` : ''} — សូមចុច «ផ្ដាច់ Facebook» រួចភ្ជាប់ម្ដងទៀត ដើម្បីផ្ដល់សិទ្ធិ pages_messaging។`,
                 );
               } else {
                 setSyncMessage(
-                  `បានទាញទិន្នន័យពី Facebook ជោគជ័យ (${totalResultCount} ថ្ងៃ · របាយការណ៍ថ្មី ${totalUpdatedCount} · ឈ្មោះអ្នកប្រើប្រាស់ថ្មី ${totalSavedInteractions})`,
+                  `បានទាញទិន្នន័យ Chat ពី Facebook ជោគជ័យ (${totalResultCount} ថ្ងៃ · របាយការណ៍ថ្មី ${totalUpdatedCount} · អតិថិជនថ្មី ${totalSavedInteractions})`,
                 );
               }
             }
@@ -2189,7 +2171,7 @@ function WorkspaceShell() {
             : deleteTarget?.kind === 'reports-bulk'
               ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍ប្រចាំថ្ងៃចំនួន ${deleteTarget.reports.length} កំណត់ត្រាដែលកំពុងបង្ហាញមែនទេ?`
               : deleteTarget?.kind === 'interaction'
-                ? `តើអ្នកប្រាកដជាចង់លុបសកម្មភាព ${deleteTarget.interaction.interactionType === 'chat' ? 'Chat' : 'Comment'} របស់ «${deleteTarget.interaction.actorName}» ថ្ងៃ ${deleteTarget.interaction.date} មែនទេ?`
+                ? `តើអ្នកប្រាកដជាចង់លុបសកម្មភាព Chat របស់ «${deleteTarget.interaction.actorName}» ថ្ងៃ ${deleteTarget.interaction.date} មែនទេ?`
                 : deleteTarget?.kind === 'interactions-bulk'
                   ? `តើអ្នកប្រាកដជាចង់លុបសកម្មភាពទាំងអស់ចំនួន ${deleteTarget.interactions.length} កំណត់ត្រាសម្រាប់ «${deleteTarget.label}» មែនទេ? Live Sync នឹងមិនទាញសកម្មភាពដែលបានលុបទាំងនេះមកវិញដោយស្វ័យប្រវត្តិទេ លើកលែងតែអ្នកចុច «ទាញឈ្មោះពី FB» ដោយដៃ។`
                   : deleteTarget?.kind === 'missed-alert'

@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { Chat3D, Check3D, Comment3D, Google3D, Shield3D } from './Icons3D';
+import { Bot3D, Chat3D, Check3D, Google3D, Shield3D } from './Icons3D';
 import { useAuth } from '../contexts/AuthContext';
 import { APP_CREATOR, APP_VERSION } from '../lib/appVersion';
 
@@ -56,8 +56,8 @@ export function LoginScreen({ onOpenPrivacy }: LoginScreenProps) {
               className="animate-row-in flex items-center gap-2.5"
               style={{ '--stagger': 2 } as CSSProperties}
             >
-              <Comment3D className="w-5 h-5 shrink-0" />
-              <span>តាមដានចំនួន Comment និងប្រៀបធៀបជាមួយគោលដៅប្រចាំថ្ងៃ</span>
+              <Bot3D className="w-5 h-5 shrink-0" />
+              <span>ឆ្លើយតប Messenger Live Chat, ផ្ញើ Voice និងប្រើ Chat Bot ជំនួយ</span>
             </li>
             <li
               className="animate-row-in flex items-center gap-2.5"

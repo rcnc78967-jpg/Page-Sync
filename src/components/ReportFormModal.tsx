@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Chat3D, Close3D, Comment3D, FilePlus3D } from './Icons3D';
+import { Chat3D, Close3D, FilePlus3D } from './Icons3D';
 import { getTodayDateString } from '../lib/dateUtils';
 import { buildReportId } from '../lib/reportService';
 import {
@@ -36,7 +36,6 @@ export function ReportFormModal({
   const [pageId, setPageId] = useState('');
   const [date, setDate] = useState(getTodayDateString());
   const [chatCount, setChatCount] = useState('0');
-  const [commentCount, setCommentCount] = useState('0');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,11 +59,9 @@ export function ReportFormModal({
     if (!isOpen) return;
     if (existingMatch) {
       setChatCount(String(existingMatch.chatCount));
-      setCommentCount(String(existingMatch.commentCount));
       setNote(existingMatch.note || '');
     } else {
       setChatCount('0');
-      setCommentCount('0');
       setNote('');
     }
   }, [isOpen, existingMatch]);
@@ -93,9 +90,8 @@ export function ReportFormModal({
     }
 
     const parsedChat = parseInt(chatCount, 10);
-    const parsedComment = parseInt(commentCount, 10);
-    if (Number.isNaN(parsedChat) || parsedChat < 0 || Number.isNaN(parsedComment) || parsedComment < 0) {
-      setError('ចំនួន Chat និង Comment ត្រូវតែជាលេខវិជ្ជមាន ឬ ០។');
+    if (Number.isNaN(parsedChat) || parsedChat < 0) {
+      setError('ចំនួន Chat ត្រូវតែជាលេខវិជ្ជមាន ឬ ០។');
       return;
     }
 
@@ -106,7 +102,7 @@ export function ReportFormModal({
         pageId: selectedPage.id,
         date,
         chatCount: parsedChat,
-        commentCount: parsedComment,
+        commentCount: 0,
         note,
       });
       onClose();
@@ -188,83 +184,42 @@ export function ReportFormModal({
             </p>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="card-hover-lift p-4 border border-slate-200 rounded-lg bg-slate-50/50">
-              <div className="flex items-center justify-between mb-2">
-                <label
-                  htmlFor="report-chat"
-                  className="flex items-center gap-1.5 text-xs font-medium text-slate-700"
-                >
-                  <Chat3D className="w-4 h-4" />
-                  <span>ចំនួនអ្នកចូល Chat</span>
-                </label>
-                {selectedPage && selectedPage.dailyChatTarget > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                    គោលដៅ {selectedPage.dailyChatTarget}
-                  </span>
-                )}
-              </div>
-              <input
-                id="report-chat"
-                type="number"
-                min={0}
-                max={SCHEMA_LIMITS.COUNT_MAX}
-                value={chatCount}
-                onChange={(e) => setChatCount(e.target.value)}
-                required
-                className="w-full px-3 py-2 text-lg font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-              />
-              <div className="flex items-center gap-1.5 mt-2">
-                {[1, 5, 10].map((step) => (
-                  <button
-                    key={step}
-                    type="button"
-                    onClick={() => incrementField(setChatCount, step)}
-                    className="btn-animated flex-1 py-1 text-xs font-mono tabular-nums font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 transition-colors"
-                  >
-                    +{step}
-                  </button>
-                ))}
-              </div>
+          <div className="card-hover-lift p-4 border border-slate-200 rounded-lg bg-slate-50/50">
+            <div className="flex items-center justify-between mb-2">
+              <label
+                htmlFor="report-chat"
+                className="flex items-center gap-1.5 text-xs font-medium text-slate-700"
+              >
+                <Chat3D className="w-4 h-4" />
+                <span>ចំនួនអ្នកចូល Chat</span>
+              </label>
+              {selectedPage && selectedPage.dailyChatTarget > 0 && (
+                <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                  គោលដៅ {selectedPage.dailyChatTarget}
+                </span>
+              )}
             </div>
-
-            <div className="card-hover-lift p-4 border border-slate-200 rounded-lg bg-slate-50/50">
-              <div className="flex items-center justify-between mb-2">
-                <label
-                  htmlFor="report-comment"
-                  className="flex items-center gap-1.5 text-xs font-medium text-slate-700"
+            <input
+              id="report-chat"
+              type="number"
+              min={0}
+              max={SCHEMA_LIMITS.COUNT_MAX}
+              value={chatCount}
+              onChange={(e) => setChatCount(e.target.value)}
+              required
+              className="w-full px-3 py-2 text-lg font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+            />
+            <div className="flex items-center gap-1.5 mt-2">
+              {[1, 5, 10].map((step) => (
+                <button
+                  key={step}
+                  type="button"
+                  onClick={() => incrementField(setChatCount, step)}
+                  className="btn-animated flex-1 py-1 text-xs font-mono tabular-nums font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 transition-colors"
                 >
-                  <Comment3D className="w-4 h-4" />
-                  <span>ចំនួន Comment</span>
-                </label>
-                {selectedPage && selectedPage.dailyCommentTarget > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                    គោលដៅ {selectedPage.dailyCommentTarget}
-                  </span>
-                )}
-              </div>
-              <input
-                id="report-comment"
-                type="number"
-                min={0}
-                max={SCHEMA_LIMITS.COUNT_MAX}
-                value={commentCount}
-                onChange={(e) => setCommentCount(e.target.value)}
-                required
-                className="w-full px-3 py-2 text-lg font-mono tabular-nums font-semibold bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-              />
-              <div className="flex items-center gap-1.5 mt-2">
-                {[1, 5, 10].map((step) => (
-                  <button
-                    key={step}
-                    type="button"
-                    onClick={() => incrementField(setCommentCount, step)}
-                    className="btn-animated flex-1 py-1 text-xs font-mono tabular-nums font-medium text-slate-600 bg-white border border-slate-200 rounded hover:bg-slate-100 transition-colors"
-                  >
-                    +{step}
-                  </button>
-                ))}
-              </div>
+                  +{step}
+                </button>
+              ))}
             </div>
           </div>
 

@@ -267,10 +267,6 @@ export function AutoDailyReportsView({
             <span>
               សរុប Chat: <strong className="font-mono tabular-nums text-blue-700">{formatNumber(totals.chats)}</strong>
             </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              សរុប Comment: <strong className="font-mono tabular-nums text-teal-700">{formatNumber(totals.comments)}</strong>
-            </span>
           </div>
           <span className="text-xs text-slate-500 font-mono tabular-nums">
             {lastLiveSyncAt ? `Live: ${formatTimeOnly(lastLiveSyncAt)} · ` : ''}
@@ -293,7 +289,7 @@ export function AutoDailyReportsView({
               របាយការណ៍ប្រចាំថ្ងៃថ្មីៗ (ស្វ័យប្រវត្តិ)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              បង្ហាញទិន្នន័យអ្នកចូល Chat និង Comment ប្រចាំថ្ងៃថ្មីៗតាម Page នីមួយៗ ({activeRangeLabel})
+              បង្ហាញទិន្នន័យអ្នកចូល Messenger Chat ប្រចាំថ្ងៃថ្មីៗតាម Page នីមួយៗ ({activeRangeLabel})
             </p>
           </div>
           <button
@@ -328,8 +324,6 @@ export function AutoDailyReportsView({
                   <th className="py-2.5 px-5">កាលបរិច្ឆេទ</th>
                   <th className="py-2.5 px-4">ឈ្មោះ Page</th>
                   <th className="py-2.5 px-4 text-right">អ្នកចូល Chat</th>
-                  <th className="py-2.5 px-4 text-right">Comment</th>
-                  <th className="py-2.5 px-4 text-right">សរុប</th>
                   <th className="py-2.5 px-4">ប្រភព</th>
                   <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                 </tr>
@@ -337,7 +331,6 @@ export function AutoDailyReportsView({
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredReports.map((report, idx) => {
                   const pageObj = pagesById.get(report.pageId);
-                  const total = report.chatCount + report.commentCount;
                   return (
                     <tr
                       key={report.id}
@@ -352,12 +345,6 @@ export function AutoDailyReportsView({
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
                         {formatNumber(report.chatCount)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
-                        {formatNumber(report.commentCount)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-800">
-                        {formatNumber(total)}
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap text-xs">
                         {report.syncSource === 'facebook' ? (

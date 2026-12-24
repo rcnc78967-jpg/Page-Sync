@@ -167,6 +167,7 @@ function mergeWebhookInteractions(
     byExternalId.set(item.externalId, item);
   }
   for (const wh of webhookItems) {
+    if (wh.interactionType !== 'chat') continue;
     const existing = byExternalId.get(wh.externalId);
     if (!existing) {
       byExternalId.set(wh.externalId, wh);
@@ -916,12 +917,7 @@ export function createApiApp() {
 
     const fbPageId =
       typeof req.query['fbPageId'] === 'string' ? req.query['fbPageId'].trim() : '';
-    const interactionType =
-      req.query['interactionType'] === 'chat'
-        ? 'chat'
-        : req.query['interactionType'] === 'comment'
-          ? 'comment'
-          : null;
+    const interactionType = req.query['interactionType'] === 'chat' ? 'chat' : null;
     const externalId =
       typeof req.query['externalId'] === 'string' ? req.query['externalId'].trim() : '';
     const actorId =
@@ -932,7 +928,7 @@ export function createApiApp() {
       !interactionType ||
       !/^[a-zA-Z0-9_-]{1,128}$/.test(externalId)
     ) {
-      res.status(400).json({ error: 'ទម្រង់ទិន្នន័យស្នើសុំមិនត្រឹមត្រូវ។' });
+      res.status(400).json({ error: 'កម្មវិធីនេះគាំទ្រតែ Messenger Chat ប៉ុណ្ណោះ។' });
       return;
     }
 
@@ -1130,12 +1126,7 @@ export function createApiApp() {
     };
 
     const fbPageId = typeof body.fbPageId === 'string' ? body.fbPageId.trim() : '';
-    const interactionType =
-      body.interactionType === 'chat'
-        ? 'chat'
-        : body.interactionType === 'comment'
-          ? 'comment'
-          : null;
+    const interactionType = body.interactionType === 'chat' ? 'chat' : null;
     const externalId = typeof body.externalId === 'string' ? body.externalId.trim() : '';
     const recipientId = typeof body.recipientId === 'string' ? body.recipientId.trim() : '';
     const message = typeof body.message === 'string' ? body.message.trim() : '';

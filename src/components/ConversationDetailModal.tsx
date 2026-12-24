@@ -6,7 +6,6 @@ import {
   Check3D,
   Clock3D,
   Close3D,
-  Comment3D,
   ExternalLink3D,
   File3D,
   Image3D,
@@ -94,9 +93,6 @@ function buildFallbackMessages(
     if (item.pageId !== interaction.pageId) return false;
     if (item.interactionType !== interaction.interactionType) return false;
     if ((item.actorId || item.actorName) !== actorKey) return false;
-    if (interaction.interactionType === 'comment') {
-      return item.date === interaction.date;
-    }
     return true;
   });
 
@@ -540,7 +536,7 @@ export function ConversationDetailModal({
     fbConnected &&
     Boolean(fbPageId) &&
     Boolean(interaction.externalId) &&
-    (interaction.interactionType === 'comment' || Boolean(resolvedRecipientId)) &&
+    Boolean(resolvedRecipientId) &&
     (thread ? thread.canReply : true);
 
   const handleSendReply = async (e?: React.FormEvent) => {
@@ -659,17 +655,10 @@ export function ConversationDetailModal({
 
   const handleSendBot = async (bot: ChatBot) => {
     if (sendingReply || activeBotRun || !canReply) return;
-    const isComment = interaction.interactionType === 'comment';
-    const allSteps = getBotSteps(bot);
-    const runnableSteps = isComment ? allSteps.filter((s) => s.type === 'text') : allSteps;
-    const skippedMediaCount = allSteps.length - runnableSteps.length;
+    const runnableSteps = getBotSteps(bot);
 
     if (runnableSteps.length === 0) {
-      setReplyError(
-        isComment
-          ? `Bot «${bot.title}» មិនមានជំហានអក្សរ/Emoji សម្រាប់ឆ្លើយតប Comment ទេ (Comment មិនគាំទ្ររូបភាព/សំឡេង/វីដេអូ)។`
-          : `Bot «${bot.title}» មិនទាន់មានខ្លឹមសារសម្រាប់ផ្ញើទេ។`,
-      );
+      setReplyError(`Bot «${bot.title}» មិនទាន់មានខ្លឹមសារសម្រាប់ផ្ញើទេ។`);
       return;
     }
 
@@ -685,7 +674,7 @@ export function ConversationDetailModal({
     let stoppedByError = '';
 
     const typingParams =
-      !isComment && fbPageId && resolvedRecipientId
+      fbPageId && resolvedRecipientId
         ? { fbPageId, recipientId: resolvedRecipientId }
         : undefined;
     let typingSent = false;
@@ -828,9 +817,6 @@ export function ConversationDetailModal({
     }
 
     const notes: string[] = [];
-    if (skippedMediaCount > 0) {
-      notes.push(`រំលង ${skippedMediaCount} ជំហានរូប/សំឡេង/វីដេអូ ព្រោះ Comment គាំទ្រតែអក្សរ`);
-    }
     if (warnings.length > 0) {
       notes.push(...warnings);
     }
@@ -854,24 +840,9 @@ export function ConversationDetailModal({
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 bg-white">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold rounded-md ${
-                  interaction.interactionType === 'chat'
-                    ? 'bg-blue-50 text-blue-700'
-                    : 'bg-teal-50 text-teal-700'
-                }`}
-              >
-                {interaction.interactionType === 'chat' ? (
-                  <>
-                    <Chat3D className="w-4 h-4" />
-                    Messenger Chat
-                  </>
-                ) : (
-                  <>
-                    <Comment3D className="w-4 h-4" />
-                    Comment
-                  </>
-                )}
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-blue-50 text-blue-700">
+                <Chat3D className="w-4 h-4" />
+                Messenger Chat
               </span>
               <h2
                 id="conversation-detail-modal-title"
@@ -1200,9 +1171,7 @@ export function ConversationDetailModal({
                                 <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce [animation-delay:300ms]" />
                               </span>
                               <span>
-                                {interaction.interactionType === 'chat'
-                                  ? `កំពុងបង្ហាញសញ្ញា (...) ដល់អតិថិជន · ផ្ញើក្នុង ${formatDelayKhmer(activeBotRun.remainingSec)}`
-                                  : `រង់ចាំ ${formatDelayKhmer(activeBotRun.remainingSec)} រួចផ្ញើជំហានទី ${activeBotRun.stepIndex + 1}...`}
+                                {`កំពុងបង្ហាញសញ្ញា (...) ដល់អតិថិជន · ផ្ញើក្នុង ${formatDelayKhmer(activeBotRun.remainingSec)}`}
                               </span>
                             </>
                           ) : (
@@ -1396,11 +1365,7 @@ export function ConversationDetailModal({
                       void handleSendReply();
                     }
                   }}
-                  placeholder={
-                    interaction.interactionType === 'chat'
-                      ? `វាយសារតបទៅ ${customerRealName} ក្នុង Messenger... (ចុច Enter ដើម្បីផ្ញើ)`
-                      : `វាយសារឆ្លើយតប Comment របស់ ${customerRealName}... (ចុច Enter ដើម្បីផ្ញើ)`
-                  }
+                  placeholder={`វាយសារតបទៅ ${customerRealName} ក្នុង Messenger... (ចុច Enter ដើម្បីផ្ញើ)`}
                   disabled={sendingReply}
                   className="flex-1 resize-none px-3.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 disabled:opacity-60"
                 />

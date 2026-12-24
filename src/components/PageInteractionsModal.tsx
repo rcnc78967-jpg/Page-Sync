@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Chat3D,
   Close3D,
-  Comment3D,
   Download3D,
   ExternalLink3D,
   Eye3D,
@@ -55,7 +54,7 @@ const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
   { key: 'month', label: 'ខែនេះ' },
 ];
 
-type TypeFilter = 'all' | 'comment' | 'chat' | 'replied' | 'fast' | 'slow' | 'missed';
+type TypeFilter = 'all' | 'replied' | 'fast' | 'slow' | 'missed';
 type ViewMode = 'timeline' | 'people';
 
 interface PersonSummary {
@@ -146,8 +145,6 @@ export function PageInteractionsModal({
       } else if (typeFilter === 'fast' || typeFilter === 'slow' || typeFilter === 'missed') {
         const ev = evaluateResponse(item, nowMs);
         if (!ev.isIncomingInquiry || ev.tier !== typeFilter) return false;
-      } else if (typeFilter !== 'all' && item.interactionType !== typeFilter) {
-        return false;
       }
       if (q) {
         const hay =
@@ -267,7 +264,7 @@ export function PageInteractionsModal({
                 id="page-interactions-modal-title"
                 className="text-base font-semibold text-slate-900 truncate"
               >
-                ឈ្មោះអ្នក Comment និង Chat — {page.name}
+                ឈ្មោះអ្នក Chat — {page.name}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
                 <span>{page.category}</span>
@@ -378,8 +375,6 @@ export function PageInteractionsModal({
                 {(
                   [
                     { key: 'all', label: `ទាំងអស់ (${pageInteractionsInRange.length})` },
-                    { key: 'comment', label: `អ្នក Comment (${stats.comments})` },
-                    { key: 'chat', label: `អ្នក Chat (${stats.chats})` },
                     { key: 'replied', label: `មានអ្នកឆ្លើយតប (${stats.replied})` },
                     { key: 'fast', label: `Reply លឿន (${stats.fast})` },
                     { key: 'slow', label: `Reply យឺត (${stats.slow})` },
@@ -437,13 +432,6 @@ export function PageInteractionsModal({
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                Comment:{' '}
-                <strong className="font-mono tabular-nums text-teal-700">
-                  {formatNumber(stats.comments)}
-                </strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>
                 Chat:{' '}
                 <strong className="font-mono tabular-nums text-blue-700">
                   {formatNumber(stats.chats)}
@@ -462,12 +450,12 @@ export function PageInteractionsModal({
               </div>
               <p className="text-sm font-medium text-slate-800">
                 {syncing
-                  ? 'កំពុងទាញបញ្ជីឈ្មោះអ្នក Comment / Chat ពី Facebook...'
-                  : 'មិនទាន់មានទិន្នន័យឈ្មោះអ្នក Comment ឬ Chat ក្នុងចន្លោះពេលនេះទេ'}
+                  ? 'កំពុងទាញបញ្ជីឈ្មោះអ្នក Chat ពី Facebook...'
+                  : 'មិនទាន់មានទិន្នន័យឈ្មោះអ្នក Chat ក្នុងចន្លោះពេលនេះទេ'}
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
                 {fbConnected && page.fbPageId
-                  ? 'សូមចុចប៊ូតុង «ទាញឈ្មោះពី FB» ខាងលើ ដើម្បីទាញបញ្ជីឈ្មោះអ្នកចូល Comment ឬ Chat សម្រាប់ចន្លោះពេលនេះ។'
+                  ? 'សូមចុចប៊ូតុង «ទាញឈ្មោះពី FB» ខាងលើ ដើម្បីទាញបញ្ជីឈ្មោះអ្នកចូល Chat សម្រាប់ចន្លោះពេលនេះ។'
                   : 'Page នេះមិនទាន់បានភ្ជាប់ជាមួយគណនី Facebook ទេ ឬមិនទាន់មានការទាញទិន្នន័យសម្រាប់ចន្លោះពេលនេះ។'}
               </p>
             </div>
@@ -477,9 +465,7 @@ export function PageInteractionsModal({
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500 sticky top-0">
                     <th className="py-2.5 px-5">ឈ្មោះអតិថិជន</th>
-                    <th className="py-2.5 px-4 text-right">Comment</th>
-                    <th className="py-2.5 px-4 text-right">Chat</th>
-                    <th className="py-2.5 px-4 text-right">សរុប</th>
+                    <th className="py-2.5 px-4 text-right">ចំនួន Chat</th>
                     <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
                     <th className="py-2.5 px-4">រយៈពេល & ល្បឿនឆ្លើយតប</th>
                     <th className="py-2.5 px-4">សារចុងក្រោយ</th>
@@ -503,13 +489,7 @@ export function PageInteractionsModal({
                         <td className="py-2.5 px-5 font-medium text-slate-900 whitespace-nowrap">
                           {person.actorName}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
-                          {formatNumber(person.commentCount)}
-                        </td>
                         <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
-                          {formatNumber(person.chatCount)}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
                           {formatNumber(person.totalCount)}
                         </td>
                         <td className="py-2.5 px-4 text-xs whitespace-nowrap">
@@ -595,7 +575,7 @@ export function PageInteractionsModal({
                     <th className="py-2.5 px-4">ឈ្មោះអតិថិជន</th>
                     <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
                     <th className="py-2.5 px-4">រយៈពេល & ល្បឿនឆ្លើយតប</th>
-                    <th className="py-2.5 px-4">ខ្លឹមសារ Comment / Chat</th>
+                    <th className="py-2.5 px-4">ខ្លឹមសារ Chat</th>
                     <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                   </tr>
                 </thead>
@@ -613,17 +593,10 @@ export function PageInteractionsModal({
                           {ev.customerTimeFull}
                         </td>
                         <td className="py-2.5 px-4 whitespace-nowrap">
-                          {item.interactionType === 'chat' ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
-                              <Chat3D className="w-4 h-4" />
-                              Chat
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
-                              <Comment3D className="w-4 h-4" />
-                              Comment
-                            </span>
-                          )}
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                            <Chat3D className="w-4 h-4" />
+                            Chat
+                          </span>
                         </td>
                         {onInspectConversation && (
                           <td className="py-2.5 px-4 whitespace-nowrap">

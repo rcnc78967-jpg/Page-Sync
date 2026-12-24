@@ -403,7 +403,6 @@ export function PagesView({
                   <th className="py-2.5 px-5">ឈ្មោះ Page</th>
                   <th className="py-2.5 px-4">ប្រភេទ · ការភ្ជាប់</th>
                   <th className="py-2.5 px-4 text-right">គោលដៅ Chat/ថ្ងៃ</th>
-                  <th className="py-2.5 px-4 text-right">គោលដៅ Comment/ថ្ងៃ</th>
                   <th className="py-2.5 px-4 text-right">ចំនួនថ្ងៃកត់ត្រា</th>
                   <th className="py-2.5 px-4">ស្ថានភាព</th>
                   <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
@@ -443,9 +442,6 @@ export function PagesView({
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-blue-700 font-medium">
                         {formatNumber(page.dailyChatTarget)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-teal-700 font-medium">
-                        {formatNumber(page.dailyCommentTarget)}
-                      </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                         {formatNumber(pageReports.length)}
                       </td>
@@ -479,8 +475,8 @@ export function PagesView({
                             type="button"
                             onClick={() => onInspectPageInteractions(page)}
                             className="btn-animated p-1.5 text-slate-500 hover:text-teal-700 hover:bg-teal-50 rounded-md transition-colors"
-                            aria-label={`មើលឈ្មោះអ្នក Comment / Chat របស់ ${page.name}`}
-                            title="មើលឈ្មោះអ្នក Comment / Chat"
+                            aria-label={`មើលឈ្មោះអ្នក Chat របស់ ${page.name}`}
+                            title="មើលឈ្មោះអ្នក Chat"
                           >
                             <Users3D className="w-4 h-4" />
                           </button>

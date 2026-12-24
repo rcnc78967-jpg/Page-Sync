@@ -467,7 +467,7 @@ export function FacebookConnectPanel({
             ភ្ជាប់ Facebook Page ផ្ទាល់ (Auto-Sync ប្រចាំថ្ងៃ)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            ភ្ជាប់ជាមួយ Meta Graph API ដើម្បីទាញចំនួនអ្នកចូល Chat និង Comment រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ
+            ភ្ជាប់ជាមួយ Meta Graph API ដើម្បីទាញសារ Messenger Chat រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ (សន្សំកូតា API)
           </p>
         </div>
 

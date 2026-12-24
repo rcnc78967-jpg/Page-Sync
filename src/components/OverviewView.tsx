@@ -5,7 +5,6 @@ import {
   Briefcase3D,
   Chat3D,
   Clock3D,
-  Comment3D,
   Dashboard3D,
   Database3D,
   FolderPlus3D,
@@ -167,25 +166,19 @@ export function OverviewView({
   const dateBuckets = useMemo(() => enumerateDatesBetween(start, end), [start, end]);
 
   const chartData: DailyChartPoint[] = useMemo(() => {
-    const map = new Map<string, { chatCount: number; commentCount: number }>();
+    const map = new Map<string, number>();
     filteredReports.forEach((r) => {
-      const prev = map.get(r.date) || { chatCount: 0, commentCount: 0 };
-      map.set(r.date, {
-        chatCount: prev.chatCount + r.chatCount,
-        commentCount: prev.commentCount + r.commentCount,
-      });
+      map.set(r.date, (map.get(r.date) || 0) + r.chatCount);
     });
     return dateBuckets.map((date) => ({
       date,
-      chatCount: map.get(date)?.chatCount ?? 0,
-      commentCount: map.get(date)?.commentCount ?? 0,
+      chatCount: map.get(date) ?? 0,
+      commentCount: 0,
     }));
   }, [filteredReports, dateBuckets]);
 
   const kpis = useMemo(() => {
     const totalChats = filteredReports.reduce((sum, r) => sum + r.chatCount, 0);
-    const totalComments = filteredReports.reduce((sum, r) => sum + r.commentCount, 0);
-    const totalInteractions = totalChats + totalComments;
     const uniqueLoggedDates = new Set(filteredReports.map((r) => r.date)).size;
     const dayDivisor = Math.max(1, uniqueLoggedDates);
 
@@ -196,26 +189,14 @@ export function OverviewView({
     const todayChatTotal = reports
       .filter((r) => r.date === today && (selectedPageId === 'all' || r.pageId === selectedPageId))
       .reduce((sum, r) => sum + r.chatCount, 0);
-    const todayCommentTotal = reports
-      .filter((r) => r.date === today && (selectedPageId === 'all' || r.pageId === selectedPageId))
-      .reduce((sum, r) => sum + r.commentCount, 0);
-
-    const chatShare = totalInteractions > 0 ? Math.round((totalChats / totalInteractions) * 100) : 0;
-    const commentShare = totalInteractions > 0 ? 100 - chatShare : 0;
 
     return {
       totalChats,
-      totalComments,
-      totalInteractions,
       avgChatsPerDay: Math.round(totalChats / dayDivisor),
-      avgCommentsPerDay: Math.round(totalComments / dayDivisor),
       uniqueLoggedDates,
       activePagesCount,
       loggedTodayCount: loggedTodayPageIds.size,
       todayChatTotal,
-      todayCommentTotal,
-      chatShare,
-      commentShare,
     };
   }, [filteredReports, pages, reports, today, selectedPageId]);
 
@@ -242,7 +223,7 @@ export function OverviewView({
           ចាប់ផ្ដើមតាមដានរបាយការណ៍ Page Facebook របស់អ្នក
         </h2>
         <p className="text-sm text-slate-600 mt-2 max-w-lg mx-auto leading-relaxed">
-          អ្នកអាចភ្ជាប់ Page Facebook ដោយផ្ទាល់ដើម្បីទាញទិន្នន័យ Chat និង Comment រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ ឬបង្កើត Page ដោយដៃ។
+          អ្នកអាចភ្ជាប់ Page Facebook ដោយផ្ទាល់ដើម្បីទាញទិន្នន័យ Messenger Chat រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ ឬបង្កើត Page ដោយដៃ។
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 mt-6">
           <button
@@ -390,8 +371,8 @@ export function OverviewView({
         onRequestClearAlerts={onRequestClearMissedAlerts}
       />
 
-      {/* 4-Column KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* 3-Column KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div
           className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-5"
           style={{ ['--stagger' as string]: 1 }}
@@ -426,26 +407,17 @@ export function OverviewView({
           style={{ ['--stagger' as string]: 2 }}
         >
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>សរុប Comment</span>
-            <Comment3D className="w-7 h-7" />
+            <span>សកម្មភាព Chat (Live Sync)</span>
+            <Users3D className="w-7 h-7" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900">
-            {formatNumber(kpis.totalComments)}
+            {formatNumber(filteredInteractions.length)}
           </div>
           <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
-            <span>
-              មធ្យម{' '}
-              <strong className="font-mono tabular-nums text-slate-700">
-                {formatNumber(kpis.avgCommentsPerDay)}
-              </strong>
-              /ថ្ងៃ
-            </span>
+            <span>Messenger Chat</span>
             <span aria-hidden="true">·</span>
             <span>
-              ថ្ងៃនេះ{' '}
-              <strong className="font-mono tabular-nums text-teal-700">
-                {formatNumber(kpis.todayCommentTotal)}
-              </strong>
+              {activeRangeLabel}
             </span>
           </div>
         </div>
@@ -453,32 +425,6 @@ export function OverviewView({
         <div
           className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-5"
           style={{ ['--stagger' as string]: 3 }}
-        >
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>សរុបអន្តរកម្ម (Chat + Comment)</span>
-            <Users3D className="w-7 h-7" />
-          </div>
-          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900">
-            {formatNumber(kpis.totalInteractions)}
-          </div>
-          <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
-            <span>
-              Chat{' '}
-              <strong className="font-mono tabular-nums text-slate-700">{kpis.chatShare}%</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Comment{' '}
-              <strong className="font-mono tabular-nums text-slate-700">
-                {kpis.commentShare}%
-              </strong>
-            </span>
-          </div>
-        </div>
-
-        <div
-          className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-5"
-          style={{ ['--stagger' as string]: 4 }}
         >
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>ការកត់ត្រាថ្ងៃនេះ</span>
@@ -530,7 +476,7 @@ export function OverviewView({
                 សង្ខេបតាម Page Facebook នីមួយៗ
               </h3>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                ពិនិត្យចំនួន Chat, Comment ថ្ងៃនេះ និងសរុបសម្រាប់ Page ទាំង {formatNumber(pages.length)}។
+                ពិនិត្យចំនួន Messenger Chat ថ្ងៃនេះ និងសរុបសម្រាប់ Page ទាំង {formatNumber(pages.length)}។
               </p>
             </div>
             <div className="text-xs font-mono tabular-nums font-semibold text-blue-700 pt-2 border-t border-slate-100">
@@ -552,7 +498,7 @@ export function OverviewView({
                 របាយការណ៍ប្រចាំថ្ងៃថ្មីៗ (ស្វ័យប្រវត្តិ)
               </h3>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                ពិនិត្យទិន្នន័យ Chat និង Comment ប្រចាំថ្ងៃថ្មីៗតាមកាលបរិច្ឆេទនីមួយៗ។
+                ពិនិត្យទិន្នន័យ Messenger Chat ប្រចាំថ្ងៃថ្មីៗតាមកាលបរិច្ឆេទនីមួយៗ។
               </p>
             </div>
             <div className="text-xs font-mono tabular-nums font-semibold text-indigo-700 pt-2 border-t border-slate-100">
@@ -571,7 +517,7 @@ export function OverviewView({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                របាយការណ៍ឈ្មោះ «អ្នក Comment, Chat និង អ្នកឆ្លើយតប» (ស្វ័យប្រវត្តិ)
+                របាយការណ៍ឈ្មោះ «អ្នក Chat និង អ្នកឆ្លើយតប» (ស្វ័យប្រវត្តិ)
               </h3>
               <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                 តាមដានល្បឿន Live ១ វិនាទី និងអាល់ប៊ុមកំណត់ត្រាមិន Reply (≥ ១៥ នាទី)។

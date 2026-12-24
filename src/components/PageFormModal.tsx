@@ -37,7 +37,6 @@ export function PageFormModal({
   const [fbPageId, setFbPageId] = useState('');
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(false);
   const [dailyChatTarget, setDailyChatTarget] = useState('30');
-  const [dailyCommentTarget, setDailyCommentTarget] = useState('20');
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +50,6 @@ export function PageFormModal({
       setFbPageId(editingPage.fbPageId || '');
       setAutoSyncEnabled(Boolean(editingPage.autoSyncEnabled));
       setDailyChatTarget(String(editingPage.dailyChatTarget));
-      setDailyCommentTarget(String(editingPage.dailyCommentTarget));
       setIsActive(editingPage.isActive);
     } else {
       setName('');
@@ -60,7 +58,6 @@ export function PageFormModal({
       setFbPageId('');
       setAutoSyncEnabled(false);
       setDailyChatTarget('30');
-      setDailyCommentTarget('20');
       setIsActive(true);
     }
     setError(null);
@@ -104,7 +101,7 @@ export function PageFormModal({
         fbPageId,
         autoSyncEnabled: Boolean(fbPageId && autoSyncEnabled),
         dailyChatTarget: parseInt(dailyChatTarget, 10) || 0,
-        dailyCommentTarget: parseInt(dailyCommentTarget, 10) || 0,
+        dailyCommentTarget: editingPage?.dailyCommentTarget ?? 0,
         isActive,
       });
       onClose();
@@ -172,7 +169,7 @@ export function PageFormModal({
                     className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                   />
                   <span className="text-xs text-slate-700">
-                    បើកការទាញទិន្នន័យ Chat និង Comment រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ
+                    បើកការទាញទិន្នន័យ Messenger Chat រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ
                   </span>
                 </label>
               )}
@@ -233,36 +230,19 @@ export function PageFormModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="page-chat-target" className="block text-xs font-medium text-slate-700 mb-1.5">
-                គោលដៅ Chat / ថ្ងៃ
-              </label>
-              <input
-                id="page-chat-target"
-                type="number"
-                min={0}
-                max={SCHEMA_LIMITS.TARGET_MAX}
-                value={dailyChatTarget}
-                onChange={(e) => setDailyChatTarget(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="page-comment-target" className="block text-xs font-medium text-slate-700 mb-1.5">
-                គោលដៅ Comment / ថ្ងៃ
-              </label>
-              <input
-                id="page-comment-target"
-                type="number"
-                min={0}
-                max={SCHEMA_LIMITS.TARGET_MAX}
-                value={dailyCommentTarget}
-                onChange={(e) => setDailyCommentTarget(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-              />
-            </div>
+          <div>
+            <label htmlFor="page-chat-target" className="block text-xs font-medium text-slate-700 mb-1.5">
+              គោលដៅ Chat / ថ្ងៃ
+            </label>
+            <input
+              id="page-chat-target"
+              type="number"
+              min={0}
+              max={SCHEMA_LIMITS.TARGET_MAX}
+              value={dailyChatTarget}
+              onChange={(e) => setDailyChatTarget(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+            />
           </div>
 
           <label className="flex items-center gap-2.5 pt-1 cursor-pointer select-none">

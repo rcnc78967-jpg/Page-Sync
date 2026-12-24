@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Chat3D,
-  Comment3D,
   Download3D,
   ExternalLink3D,
   Eye3D,
@@ -66,7 +65,7 @@ const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
   { key: 'month', label: 'ខែនេះ' },
 ];
 
-type TypeFilter = 'all' | 'comment' | 'chat' | 'replied' | 'fast' | 'slow' | 'missed';
+type TypeFilter = 'all' | 'replied' | 'fast' | 'slow' | 'missed';
 type ViewMode = 'timeline' | 'responders' | 'people';
 
 interface PersonSummary {
@@ -187,18 +186,12 @@ export function InteractionsView({
   );
 
   const typeCounts = useMemo(() => {
-    let comment = 0;
-    let chat = 0;
     let replied = 0;
     for (const item of baseInteractions) {
-      if (item.interactionType === 'chat') chat += 1;
-      else comment += 1;
       if (item.responderName || item.replyToName) replied += 1;
     }
     return {
       total: baseInteractions.length,
-      comment,
-      chat,
       replied,
       fast: responseStats.fastCount,
       slow: responseStats.slowCount,
@@ -217,7 +210,7 @@ export function InteractionsView({
         return ev.isIncomingInquiry && ev.tier === typeFilter;
       });
     }
-    return baseInteractions.filter((item) => item.interactionType === typeFilter);
+    return baseInteractions;
   }, [baseInteractions, typeFilter, nowMs]);
 
   const stats = useMemo(() => {
@@ -467,8 +460,6 @@ export function InteractionsView({
               {(
                 [
                   { key: 'all', label: `ទាំងអស់ (${typeCounts.total})` },
-                  { key: 'comment', label: `អ្នក Comment (${typeCounts.comment})` },
-                  { key: 'chat', label: `អ្នក Chat (${typeCounts.chat})` },
                   { key: 'replied', label: `មានអ្នកឆ្លើយតប (${typeCounts.replied})` },
                   { key: 'fast', label: `Reply លឿន (${typeCounts.fast})` },
                   { key: 'slow', label: `Reply យឺត (${typeCounts.slow})` },
@@ -557,8 +548,8 @@ export function InteractionsView({
         onRequestClearAlerts={onRequestClearMissedAlerts}
       />
 
-      {/* 3-Column KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* 2-Column KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4" style={{ ['--stagger' as string]: 2 }}>
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>អ្នកចូលរួមសរុប (តាមឈ្មោះ)</span>
@@ -573,19 +564,6 @@ export function InteractionsView({
         </div>
 
         <div className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4" style={{ ['--stagger' as string]: 3 }}>
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>ចំនួន Comment ដែលបានទាញ</span>
-            <Comment3D className="w-7 h-7" />
-          </div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-teal-700">
-            {formatNumber(stats.comments)}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            ទាញពី Post និង Reply លើ Page
-          </div>
-        </div>
-
-        <div className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4" style={{ ['--stagger' as string]: 4 }}>
           <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>ចំនួន Chat ដែលបានទាញ</span>
             <Chat3D className="w-7 h-7" />
@@ -606,12 +584,12 @@ export function InteractionsView({
             <Users3D className="w-12 h-12 icon-3d-float" />
           </div>
           <p className="text-sm font-medium text-slate-800">
-            មិនទាន់មានទិន្នន័យឈ្មោះអ្នក Comment ឬ Chat ក្នុងចន្លោះពេលនេះទេ
+            មិនទាន់មានទិន្នន័យឈ្មោះអ្នក Chat ក្នុងចន្លោះពេលនេះទេ
           </p>
           <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
             {fbConnected && hasLinkedFbPages
               ? 'Live Sync នឹងទាញទិន្នន័យដោយស្វ័យប្រវត្តិ ឬអ្នកអាចចុចប៊ូតុង «ទាញឈ្មោះពី FB» ខាងលើដើម្បីទាញភ្លាមៗ។'
-              : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីបើកការទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
+              : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីបើកការទាញឈ្មោះអ្នក Chat ដោយស្វ័យប្រវត្តិ។'}
           </p>
         </div>
       ) : viewMode === 'responders' ? (
@@ -769,9 +747,7 @@ export function InteractionsView({
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
                   <th className="py-2.5 px-5">ឈ្មោះអតិថិជន</th>
                   <th className="py-2.5 px-4">Page Facebook</th>
-                  <th className="py-2.5 px-4 text-right">Comment</th>
-                  <th className="py-2.5 px-4 text-right">Chat</th>
-                  <th className="py-2.5 px-4 text-right">សរុប</th>
+                  <th className="py-2.5 px-4 text-right">ចំនួន Chat</th>
                   <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
                   <th className="py-2.5 px-4">រយៈពេល & ល្បឿនឆ្លើយតប</th>
                   <th className="py-2.5 px-4">សារចុងក្រោយ</th>
@@ -798,13 +774,7 @@ export function InteractionsView({
                       <td className="py-2.5 px-4 text-xs text-slate-600 whitespace-nowrap">
                         {person.pageName}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
-                        {formatNumber(person.commentCount)}
-                      </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
-                        {formatNumber(person.chatCount)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
                         {formatNumber(person.totalCount)}
                       </td>
                       <td className="py-2.5 px-4 text-xs whitespace-nowrap">
@@ -889,7 +859,7 @@ export function InteractionsView({
                   <th className="py-2.5 px-4">ឈ្មោះអតិថិជន</th>
                   <th className="py-2.5 px-4">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
                   <th className="py-2.5 px-4">រយៈពេល & ល្បឿនឆ្លើយតប</th>
-                  <th className="py-2.5 px-4">ខ្លឹមសារ Comment / Chat</th>
+                  <th className="py-2.5 px-4">ខ្លឹមសារ Chat</th>
                   <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                 </tr>
               </thead>
@@ -911,17 +881,10 @@ export function InteractionsView({
                         {displayPageName}
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap">
-                        {item.interactionType === 'chat' ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
-                            <Chat3D className="w-4 h-4" />
-                            Chat
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
-                            <Comment3D className="w-4 h-4" />
-                            Comment
-                          </span>
-                        )}
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                          <Chat3D className="w-4 h-4" />
+                          Chat
+                        </span>
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap">
                         <button

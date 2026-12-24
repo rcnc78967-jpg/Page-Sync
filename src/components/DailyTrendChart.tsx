@@ -16,10 +16,7 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
   const maxValue = useMemo(() => {
-    const highest = data.reduce(
-      (acc, point) => Math.max(acc, point.chatCount, point.commentCount),
-      0,
-    );
+    const highest = data.reduce((acc, point) => Math.max(acc, point.chatCount), 0);
     if (highest <= 10) return 10;
     const magnitude = Math.pow(10, Math.floor(Math.log10(highest)));
     return Math.ceil(highest / magnitude) * magnitude;
@@ -41,8 +38,7 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
   const plotHeight = chartHeight - padTop - padBottom;
 
   const groupWidth = data.length > 0 ? plotWidth / data.length : plotWidth;
-  const barWidth = Math.max(4, Math.min(18, groupWidth * 0.3));
-  const barGap = Math.max(2, Math.min(5, groupWidth * 0.08));
+  const barWidth = Math.max(6, Math.min(28, groupWidth * 0.5));
 
   return (
     <div
@@ -54,10 +50,10 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
           <Reports3D className="w-6 h-6 mt-0.5 shrink-0" />
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              និន្នាការប្រចាំថ្ងៃ (Chat និង Comment)
+              និន្នាការ Chat ប្រចាំថ្ងៃ
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              ប្រៀបធៀបចំនួនអ្នកចូល Chat និង Comment តាមថ្ងៃនីមួយៗ
+              ចំនួនអ្នកចូល Messenger Chat តាមថ្ងៃនីមួយៗ
             </p>
           </div>
         </div>
@@ -66,10 +62,6 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-xs bg-blue-600 inline-block" aria-hidden="true" />
             <span>អ្នកចូល Chat</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-xs bg-teal-600 inline-block" aria-hidden="true" />
-            <span>ចំនួន Comment</span>
           </div>
         </div>
       </div>
@@ -81,23 +73,9 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
           </span>
           <span aria-hidden="true" className="text-slate-300">·</span>
           <span>
-            Chat:{' '}
+            អ្នកចូល Chat:{' '}
             <strong className="font-mono tabular-nums text-blue-700">
               {formatNumber(activePoint.chatCount)}
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-slate-300">·</span>
-          <span>
-            Comment:{' '}
-            <strong className="font-mono tabular-nums text-teal-700">
-              {formatNumber(activePoint.commentCount)}
-            </strong>
-          </span>
-          <span aria-hidden="true" className="text-slate-300">·</span>
-          <span>
-            សរុប:{' '}
-            <strong className="font-mono tabular-nums text-slate-900">
-              {formatNumber(activePoint.chatCount + activePoint.commentCount)}
             </strong>
           </span>
         </div>
@@ -108,7 +86,7 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
           viewBox={`0 0 ${chartWidth} ${chartHeight}`}
           className="w-full min-w-[540px] h-60 select-none"
           role="img"
-          aria-label="ក្រាហ្វិកប្រចាំថ្ងៃបង្ហាញចំនួន Chat និង Comment"
+          aria-label="ក្រាហ្វិកប្រចាំថ្ងៃបង្ហាញចំនួន Chat"
           onMouseLeave={() => setHoveredIndex(null)}
         >
           {/* Horizontal grid lines */}
@@ -136,13 +114,11 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
             );
           })}
 
-          {/* Grouped bars */}
+          {/* Single Chat bars */}
           {data.map((point, index) => {
             const centerX = padLeft + index * groupWidth + groupWidth / 2;
             const chatHeight = (point.chatCount / maxValue) * plotHeight;
-            const commentHeight = (point.commentCount / maxValue) * plotHeight;
             const chatY = padTop + plotHeight - chatHeight;
-            const commentY = padTop + plotHeight - commentHeight;
             const isHovered = hoveredIndex === index;
 
             const showLabel =
@@ -167,23 +143,12 @@ export function DailyTrendChart({ data }: DailyTrendChartProps) {
 
                 {/* Chat Bar */}
                 <rect
-                  x={centerX - barWidth - barGap / 2}
+                  x={centerX - barWidth / 2}
                   y={chatY}
                   width={barWidth}
                   height={Math.max(chatHeight, point.chatCount > 0 ? 2 : 0)}
-                  rx={2}
+                  rx={3}
                   fill={isHovered ? '#1D4ED8' : '#2563EB'}
-                  className="transition-[height,y,fill] duration-300 ease-out"
-                />
-
-                {/* Comment Bar */}
-                <rect
-                  x={centerX + barGap / 2}
-                  y={commentY}
-                  width={barWidth}
-                  height={Math.max(commentHeight, point.commentCount > 0 ? 2 : 0)}
-                  rx={2}
-                  fill={isHovered ? '#0F766E' : '#0D9488'}
                   className="transition-[height,y,fill] duration-300 ease-out"
                 />
 

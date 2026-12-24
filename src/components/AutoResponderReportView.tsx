@@ -3,7 +3,6 @@ import {
   ArrowUpRight3D,
   Chat3D,
   Clock3D,
-  Comment3D,
   Download3D,
   Eye3D,
   Link3D,
@@ -62,7 +61,7 @@ const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
   { key: 'month', label: 'ខែនេះ' },
 ];
 
-type TypeFilter = 'all' | 'comment' | 'chat' | 'replied' | 'unreplied' | 'fast' | 'slow' | 'missed';
+type TypeFilter = 'all' | 'replied' | 'unreplied' | 'fast' | 'slow' | 'missed';
 type ViewMode = 'timeline' | 'responders' | 'people';
 
 function formatTimeOnly(isoStr: string | null): string {
@@ -157,22 +156,15 @@ export function AutoResponderReportView({
   );
 
   const interactionTypeCounts = useMemo(() => {
-    let comment = 0;
-    let chat = 0;
     let replied = 0;
-    let unreplied = 0;
     for (const item of filteredInteractions) {
-      if (item.interactionType === 'chat') chat += 1;
-      else comment += 1;
       if (evaluateResponse(item, nowMs).isReplied) replied += 1;
-      else unreplied += 1;
     }
     return {
       total: filteredInteractions.length,
-      comment,
-      chat,
+      chat: filteredInteractions.length,
       replied,
-      unreplied,
+      unreplied: filteredInteractions.length - replied,
       fast: responseStats.fastCount,
       slow: responseStats.slowCount,
       missed: responseStats.missedCount,
@@ -197,7 +189,7 @@ export function AutoResponderReportView({
         return ev.isIncomingInquiry && ev.tier === interactionTypeFilter;
       });
     }
-    return filteredInteractions.filter((item) => item.interactionType === interactionTypeFilter);
+    return filteredInteractions;
   }, [filteredInteractions, interactionTypeFilter, nowMs]);
 
   const responderSummaries = useMemo(
@@ -402,20 +394,16 @@ export function AutoResponderReportView({
         </div>
       )}
 
-      {/* Automatic Commenter, Chatter & Responder Tracking Report */}
+      {/* Automatic Chatter & Responder Tracking Report */}
       <div className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="flex flex-col gap-3 px-5 py-4 border-b border-slate-200">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                របាយការណ៍ឈ្មោះ «ឈ្មោះអ្នក Comment, អ្នក Chat និង អ្នកឆ្លើយតប» (ស្វ័យប្រវត្តិ)
+                របាយការណ៍ឈ្មោះ «អ្នក Chat និង អ្នកឆ្លើយតប» (ស្វ័យប្រវត្តិ)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                ទាញឈ្មោះអ្នក Comment (
-                <span className="font-mono tabular-nums font-medium text-teal-700">
-                  {formatNumber(interactionTypeCounts.comment)}
-                </span>
-                ), អ្នក Chat (
+                ទាញឈ្មោះអ្នក Chat (
                 <span className="font-mono tabular-nums font-medium text-blue-700">
                   {formatNumber(interactionTypeCounts.chat)}
                 </span>
@@ -557,8 +545,6 @@ export function AutoResponderReportView({
               {(
                 [
                   { key: 'all', label: `ទាំងអស់ (${formatNumber(interactionTypeCounts.total)})` },
-                  { key: 'comment', label: `អ្នក Comment (${formatNumber(interactionTypeCounts.comment)})` },
-                  { key: 'chat', label: `អ្នក Chat (${formatNumber(interactionTypeCounts.chat)})` },
                   { key: 'replied', label: `មានអ្នកឆ្លើយតប (${formatNumber(interactionTypeCounts.replied)})` },
                   { key: 'unreplied', label: `មិនទាន់ឆ្លើយតប (${formatNumber(interactionTypeCounts.unreplied)})` },
                   { key: 'fast', label: `Reply លឿន (${formatNumber(interactionTypeCounts.fast)})` },
@@ -627,13 +613,13 @@ export function AutoResponderReportView({
           <div className="p-8 text-center space-y-2">
             <p className="text-sm font-medium text-slate-800">
               {syncing
-                ? 'កំពុងទាញឈ្មោះអ្នក Comment / Chat ពី Facebook ដោយស្វ័យប្រវត្តិ...'
-                : 'មិនទាន់មានទិន្នន័យឈ្មោះអ្នក Comment ឬ Chat ក្នុងចន្លោះពេលនេះទេ'}
+                ? 'កំពុងទាញឈ្មោះអ្នក Chat ពី Facebook ដោយស្វ័យប្រវត្តិ...'
+                : 'មិនទាន់មានទិន្នន័យឈ្មោះអ្នក Chat ក្នុងចន្លោះពេលនេះទេ'}
             </p>
             <p className="text-xs text-slate-500">
               {fbConnected && hasLinkedFbPages
                 ? 'ប្រព័ន្ធនឹងទាញទិន្នន័យឈ្មោះដោយស្វ័យប្រវត្តិ ឬអ្នកអាចចុច «ទាញទិន្នន័យ FB» ខាងលើ។'
-                : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីទាញឈ្មោះអ្នក Comment / Chat ដោយស្វ័យប្រវត្តិ។'}
+                : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីទាញឈ្មោះអ្នក Chat ដោយស្វ័យប្រវត្តិ។'}
             </p>
           </div>
         ) : interactionViewMode === 'responders' ? (
@@ -706,9 +692,6 @@ export function AutoResponderReportView({
                             <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs">
                               <span className="font-semibold text-slate-900">
                                 {formatNumber(resp.totalReplies)}
-                              </span>
-                              <span className="text-[11px] text-slate-400 ml-1">
-                                ({resp.chatReplies}C / {resp.commentReplies}B)
                               </span>
                             </td>
                             <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700">
@@ -788,17 +771,10 @@ export function AutoResponderReportView({
                               {pagesById.get(item.pageId)?.name ?? item.pageName}
                             </td>
                             <td className="py-2.5 px-4 whitespace-nowrap text-xs font-medium">
-                              {item.interactionType === 'chat' ? (
-                                <span className="inline-flex items-center gap-1 text-blue-700">
-                                  <Chat3D className="w-4 h-4" />
-                                  Chat
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-teal-700">
-                                  <Comment3D className="w-4 h-4" />
-                                  Comment
-                                </span>
-                              )}
+                              <span className="inline-flex items-center gap-1 text-blue-700">
+                                <Chat3D className="w-4 h-4" />
+                                Chat
+                              </span>
                             </td>
                             <td className="py-2.5 px-4 whitespace-nowrap">
                               <button
@@ -841,9 +817,7 @@ export function AutoResponderReportView({
                   <th className="py-2.5 px-3">ឈ្មោះអតិថិជន</th>
                   <th className="py-2.5 px-3">ឈ្មោះ Page</th>
                   <th className="py-2.5 px-3">មើលលម្អិត</th>
-                  <th className="py-2.5 px-2 text-right">Comment</th>
-                  <th className="py-2.5 px-2 text-right">Chat</th>
-                  <th className="py-2.5 px-2 text-right">សរុប</th>
+                  <th className="py-2.5 px-2 text-right">ចំនួន Chat</th>
                   <th className="py-2.5 px-3">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
                   <th className="py-2.5 px-3">រយៈពេល & ល្បឿនឆ្លើយតប</th>
                   <th className="py-2.5 px-3">សារចុងក្រោយ</th>
@@ -879,13 +853,7 @@ export function AutoResponderReportView({
                           <span>មើលលម្អិត</span>
                         </button>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-teal-700">
-                        {formatNumber(person.commentCount)}
-                      </td>
                       <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-blue-700">
-                        {formatNumber(person.chatCount)}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums font-medium text-slate-900">
                         {formatNumber(person.totalCount)}
                       </td>
                       <td className="py-2.5 px-3 text-xs whitespace-nowrap">
@@ -945,7 +913,7 @@ export function AutoResponderReportView({
                   <th className="py-2.5 px-3">ឈ្មោះអតិថិជន</th>
                   <th className="py-2.5 px-3">អ្នកឆ្លើយតប & ម៉ោង Reply</th>
                   <th className="py-2.5 px-3">រយៈពេល & ល្បឿនឆ្លើយតប</th>
-                  <th className="py-2.5 px-3">ខ្លឹមសារ Comment / Chat</th>
+                  <th className="py-2.5 px-3">ខ្លឹមសារ Chat</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -966,17 +934,10 @@ export function AutoResponderReportView({
                         {displayPageName}
                       </td>
                       <td className="py-2.5 px-2.5 whitespace-nowrap">
-                        {item.interactionType === 'chat' ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
-                            <Chat3D className="w-4 h-4" />
-                            Chat
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700">
-                            <Comment3D className="w-4 h-4" />
-                            Comment
-                          </span>
-                        )}
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                          <Chat3D className="w-4 h-4" />
+                          Chat
+                        </span>
                       </td>
                       <td className="py-2.5 px-2.5 whitespace-nowrap">
                         <button

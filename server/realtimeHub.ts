@@ -351,57 +351,7 @@ export function processMetaWebhookPayload(
       }
     }
 
-    // 2. Page Feed Comments (customer comments + replies)
-    if (Array.isArray(entry.changes)) {
-      for (const change of entry.changes) {
-        if (change.field !== 'feed' || !change.value) continue;
-        const val = change.value;
-        if (val.item !== 'comment') continue;
-        if (val.verb === 'remove' || val.verb === 'hide') continue;
-
-        const commentId = (val.comment_id || '').trim();
-        if (!commentId) continue;
-
-        const fromId = (val.from?.id || '').trim();
-        const fromName = (val.from?.name || '').trim();
-        const isPageReply = Boolean(fromId && fromId === fbPageId);
-        const occurredAt = toIsoTimestamp(val.created_time ?? entry.time);
-        const targetId =
-          isPageReply && val.parent_id ? val.parent_id : commentId;
-        const externalId = `cmt_${targetId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-
-        const ev: WebhookRealtimeEvent = {
-          fbPageId,
-          interactionType: 'comment',
-          externalId,
-          actorId: isPageReply ? '' : fromId,
-          actorName: isPageReply ? 'អ្នកប្រើប្រាស់ Facebook' : fromName || 'អ្នកប្រើប្រាស់ Facebook',
-          message: (val.message || '').trim().slice(0, 300),
-          occurredAt,
-          isReply: isPageReply,
-          ...(isPageReply
-            ? {
-                responderId: fromId,
-                responderName: fromName || 'Page',
-                replyMessage: (val.message || '').trim().slice(0, 300),
-                repliedAt: occurredAt,
-              }
-            : {}),
-          permalinkUrl: val.post?.permalink_url || '',
-          mediaType: val.photo ? 'image' : val.video ? 'video' : '',
-          mediaUrl: val.photo || val.video || '',
-        };
-
-        recordWebhookEvent(ev);
-        emitted.push(ev);
-        onPageDirty?.(fbPageId);
-        broadcastPageUpdateToSse(fbPageId, {
-          reason: 'webhook_comment',
-          event: ev,
-          receivedAt: new Date().toISOString(),
-        });
-      }
-    }
+    // Page feed comments have been completely removed — only Messenger Chat webhooks are processed.
   }
 
   return emitted;

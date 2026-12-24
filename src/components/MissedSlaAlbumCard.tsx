@@ -7,7 +7,6 @@ import {
   Chat3D,
   Check3D,
   Clock3D,
-  Comment3D,
   ExternalLink3D,
   Eye3D,
   Trash3D,
@@ -397,11 +396,7 @@ export function MissedSlaAlbumCard({
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        {alert.interactionType === 'chat' ? (
-                          <Chat3D className="w-6 h-6 shrink-0" />
-                        ) : (
-                          <Comment3D className="w-6 h-6 shrink-0" />
-                        )}
+                        <Chat3D className="w-6 h-6 shrink-0" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span className="text-sm font-semibold text-slate-900 truncate">
@@ -412,8 +407,7 @@ export function MissedSlaAlbumCard({
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 truncate">
-                            Page៖ <strong className="text-slate-700">{displayPageName}</strong> ·{' '}
-                            {alert.interactionType === 'chat' ? 'Chat' : 'Comment'}
+                            Page៖ <strong className="text-slate-700">{displayPageName}</strong> · Chat
                           </div>
                         </div>
                       </div>

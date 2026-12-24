@@ -294,16 +294,14 @@ export function PageSummaryView({
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
                   <th className="py-2.5 px-5">ឈ្មោះ Page</th>
                   <th className="py-2.5 px-4 text-right">Chat ថ្ងៃនេះ</th>
-                  <th className="py-2.5 px-4 text-right">Comment ថ្ងៃនេះ</th>
                   <th className="py-2.5 px-4 text-right">សរុប Chat</th>
-                  <th className="py-2.5 px-4 text-right">សរុប Comment</th>
                   <th className="py-2.5 px-4 text-right">មធ្យម Chat/ថ្ងៃ</th>
                   <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {pageSummaries.map(
-                  ({ page, totalChats, totalComments, avgChats, todayReport, interactionCount }, idx) => {
+                  ({ page, totalChats, avgChats, todayReport, interactionCount }, idx) => {
                     const targetMet = page.dailyChatTarget > 0 && avgChats >= page.dailyChatTarget;
                     return (
                       <tr
@@ -338,20 +336,8 @@ export function PageSummaryView({
                             <span className="text-slate-400">—</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums">
-                          {todayReport ? (
-                            <span className="font-semibold text-teal-700">
-                              {formatNumber(todayReport.commentCount)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
                           {formatNumber(totalChats)}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                          {formatNumber(totalComments)}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums">
                           <span className={targetMet ? 'text-emerald-700 font-medium' : 'text-slate-700'}>

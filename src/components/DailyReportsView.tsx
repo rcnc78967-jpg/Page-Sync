@@ -170,14 +170,6 @@ export function DailyReportsView({
         <span>
           សរុប Chat: <strong className="font-mono tabular-nums text-blue-700">{formatNumber(totals.chats)}</strong>
         </span>
-        <span aria-hidden="true">·</span>
-        <span>
-          សរុប Comment: <strong className="font-mono tabular-nums text-teal-700">{formatNumber(totals.comments)}</strong>
-        </span>
-        <span aria-hidden="true">·</span>
-        <span>
-          សរុបរួម: <strong className="font-mono tabular-nums text-slate-900">{formatNumber(totals.chats + totals.comments)}</strong>
-        </span>
       </div>
 
       {/* Reports Data Grid */}
@@ -205,8 +197,6 @@ export function DailyReportsView({
                   <th className="py-2.5 px-5">កាលបរិច្ឆេទ</th>
                   <th className="py-2.5 px-4">Page Facebook</th>
                   <th className="py-2.5 px-4 text-right">អ្នកចូល Chat</th>
-                  <th className="py-2.5 px-4 text-right">Comment</th>
-                  <th className="py-2.5 px-4 text-right">សរុប</th>
                   <th className="py-2.5 px-4">កំណត់ចំណាំ</th>
                   <th className="py-2.5 px-5 text-right">សកម្មភាព</th>
                 </tr>
@@ -232,12 +222,6 @@ export function DailyReportsView({
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-blue-700">
                       {formatNumber(report.chatCount)}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-teal-700">
-                      {formatNumber(report.commentCount)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-slate-900">
-                      {formatNumber(report.chatCount + report.commentCount)}
-                    </td>
                     <td className="py-2.5 px-4 text-xs text-slate-600 max-w-xs truncate" title={report.note}>
                       {report.note || <span className="text-slate-400">—</span>}
                     </td>
@@ -247,7 +231,7 @@ export function DailyReportsView({
                           type="button"
                           onClick={() => onInspectPageInteractions(report.pageId, report.date)}
                           className="btn-animated inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-                          title="មើលឈ្មោះអ្នក Comment / Chat"
+                          title="មើលឈ្មោះអ្នក Chat"
                         >
                           <Users3D className="w-4 h-4" />
                           <span>

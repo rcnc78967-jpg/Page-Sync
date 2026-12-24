@@ -14,8 +14,6 @@ export function exportReportsToCsv(reports: DailyReport[], filenamePrefix = 'fb-
     'កាលបរិច្ឆេទ (Date)',
     'ឈ្មោះ Page (Page Name)',
     'អ្នកចូល Chat (Chats)',
-    'ចំនួន Comment (Comments)',
-    'សរុប (Total)',
     'កំណត់ចំណាំ (Note)',
   ];
 
@@ -23,8 +21,6 @@ export function exportReportsToCsv(reports: DailyReport[], filenamePrefix = 'fb-
     escapeCsvCell(r.date),
     escapeCsvCell(r.pageName),
     escapeCsvCell(r.chatCount),
-    escapeCsvCell(r.commentCount),
-    escapeCsvCell(r.chatCount + r.commentCount),
     escapeCsvCell(r.note || ''),
   ]);
 
@@ -49,7 +45,6 @@ export function exportInteractionsToCsv(pageName: string, interactions: PageInte
     'ឈ្មោះ Page (Page Name)',
     'ប្រភេទ (Type)',
     'ឈ្មោះអ្នកប្រើប្រាស់ (User Name)',
-    'ឆ្លើយតបទៅ (Reply To)',
     'ខ្លឹមសារ (Message)',
     'អ្នកឆ្លើយតប (Responder)',
     'ម៉ោងឆ្លើយតប (Reply Time)',
@@ -65,9 +60,8 @@ export function exportInteractionsToCsv(pageName: string, interactions: PageInte
       escapeCsvCell(item.date),
       escapeCsvCell(formatExactDateTime(item.occurredAt, item.date)),
       escapeCsvCell(pageName),
-      escapeCsvCell(item.interactionType === 'chat' ? 'Chat' : 'Comment'),
+      escapeCsvCell('Chat'),
       escapeCsvCell(item.actorName),
-      escapeCsvCell(item.replyToName || ''),
       escapeCsvCell(item.message || ''),
       escapeCsvCell(item.responderName || ''),
       escapeCsvCell(item.repliedAt ? formatExactDateTime(item.repliedAt) : ''),
