@@ -173,23 +173,61 @@ function mergeWebhookInteractions(
   );
   if (webhookItems.length === 0) return baseInteractions;
 
+  const isPlaceholderName = (name?: string): boolean => {
+    const trimmed = (name || '').trim();
+    return (
+      !trimmed ||
+      trimmed === 'អតិថិជន Messenger' ||
+      trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
+      trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
+      trimmed === 'អតិថិជនថ្មី'
+    );
+  };
+
   const byExternalId = new Map<string, SyncedInteractionItem>();
+  const externalIdByActorId = new Map<string, string>();
   for (const item of baseInteractions) {
     byExternalId.set(item.externalId, item);
+    if (item.interactionType === 'chat' && item.actorId) {
+      const prevKey = externalIdByActorId.get(item.actorId);
+      const prevItem = prevKey ? byExternalId.get(prevKey) : undefined;
+      const itemIsCanonical = !item.externalId.startsWith('chat_psid_');
+      const prevIsCanonical = prevItem ? !prevItem.externalId.startsWith('chat_psid_') : false;
+      if (!prevItem || (itemIsCanonical && !prevIsCanonical)) {
+        externalIdByActorId.set(item.actorId, item.externalId);
+      }
+    }
   }
+
   for (const wh of webhookItems) {
     if (wh.interactionType !== 'chat') continue;
-    const existing = byExternalId.get(wh.externalId);
-    if (!existing) {
+    const matchedKey = byExternalId.has(wh.externalId)
+      ? wh.externalId
+      : wh.actorId
+        ? externalIdByActorId.get(wh.actorId)
+        : undefined;
+    const existing = matchedKey ? byExternalId.get(matchedKey) : undefined;
+    if (!existing || !matchedKey) {
       byExternalId.set(wh.externalId, wh);
+      if (wh.actorId) {
+        externalIdByActorId.set(wh.actorId, wh.externalId);
+      }
       continue;
     }
+
+    const resolvedActorName = !isPlaceholderName(existing.actorName)
+      ? existing.actorName
+      : !isPlaceholderName(wh.actorName)
+        ? wh.actorName
+        : 'អតិថិជន Messenger';
+
     const whTime = wh.repliedAt || wh.occurredAt;
     const exTime = existing.repliedAt || existing.occurredAt;
     if (whTime > exTime) {
       if (wh.latestSenderRole === 'customer') {
-        byExternalId.set(wh.externalId, {
+        byExternalId.set(matchedKey, {
           ...existing,
+          actorName: resolvedActorName,
           message: wh.message || existing.message,
           occurredAt: wh.occurredAt,
           date: wh.date || existing.date,
@@ -200,11 +238,12 @@ function mergeWebhookInteractions(
           mediaType: wh.mediaType || existing.mediaType,
           mediaUrl: wh.mediaUrl || existing.mediaUrl,
           latestSenderRole: 'customer',
-          latestSenderName: existing.actorName || wh.latestSenderName,
+          latestSenderName: resolvedActorName,
         });
       } else {
-        byExternalId.set(wh.externalId, {
+        byExternalId.set(matchedKey, {
           ...existing,
+          actorName: resolvedActorName,
           message: wh.message || existing.message,
           responderId: wh.responderId || existing.responderId,
           responderName: wh.responderName || existing.responderName,
@@ -214,6 +253,11 @@ function mergeWebhookInteractions(
           latestSenderName: wh.latestSenderName || existing.latestSenderName,
         });
       }
+    } else if (existing.actorName !== resolvedActorName) {
+      byExternalId.set(matchedKey, {
+        ...existing,
+        actorName: resolvedActorName,
+      });
     }
   }
   return Array.from(byExternalId.values()).sort((a, b) =>

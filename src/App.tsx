@@ -1184,12 +1184,22 @@ function WorkspaceShell() {
       if (!targetPage) return;
 
       const occurredAt = ev.occurredAt || new Date().toISOString();
-      const existing = interactionsRef.current.find(
+      const matchingExisting = interactionsRef.current.filter(
         (i) =>
           i.pageId === targetPage.id &&
           i.interactionType === 'chat' &&
           ((ev.actorId && i.actorId === ev.actorId) || i.externalId === ev.externalId),
       );
+      const existing = matchingExisting.sort((a, b) => {
+        const aScore =
+          (!isPlaceholderActorName(a.actorName) ? 2 : 0) +
+          (!a.externalId.startsWith('chat_psid_') ? 1 : 0);
+        const bScore =
+          (!isPlaceholderActorName(b.actorName) ? 2 : 0) +
+          (!b.externalId.startsWith('chat_psid_') ? 1 : 0);
+        if (aScore !== bScore) return bScore - aScore;
+        return (b.occurredAt || '').localeCompare(a.occurredAt || '');
+      })[0];
 
       const isGenericName = (name?: string) => {
         const trimmed = (name || '').trim();
@@ -1477,7 +1487,9 @@ function WorkspaceShell() {
             syncedAtMs: nowMs,
           });
         }
-        void runSyncForPages(dailyRefreshPages, 1, true, true);
+        void runSyncForPages(dailyRefreshPages, 1, true, true, {
+          sequentialSinglePage: true,
+        });
       }
     };
 
@@ -1557,11 +1569,18 @@ function WorkspaceShell() {
           const pagesNeedingRealNames = activeAuto.filter((p) => {
             const lastAttemptMs = nameEnrichAttemptedAtRef.current.get(p.id) ?? 0;
             if (nowMs - lastAttemptMs < NAME_ENRICH_RETRY_COOLDOWN_MS) return false;
-            return interactionsRef.current.some(
+            const pageChats = interactionsRef.current.filter(
+              (i) => i.pageId === p.id && i.interactionType === 'chat',
+            );
+            const realNamedActorIds = new Set(
+              pageChats
+                .filter((i) => i.actorId && !isPlaceholderActorName(i.actorName))
+                .map((i) => i.actorId),
+            );
+            return pageChats.some(
               (i) =>
-                i.pageId === p.id &&
-                i.interactionType === 'chat' &&
-                isPlaceholderActorName(i.actorName),
+                isPlaceholderActorName(i.actorName) &&
+                !(i.externalId.startsWith('chat_psid_') && i.actorId && realNamedActorIds.has(i.actorId)),
             );
           });
 

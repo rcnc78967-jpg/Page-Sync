@@ -929,31 +929,62 @@ export async function applySyncedInteractionsToFirestore(
     }
   };
 
-  const existingById = new Map<
-    string,
-    Pick<
-      PageInteraction,
-      | 'actorId'
-      | 'actorName'
-      | 'message'
-      | 'occurredAt'
-      | 'permalinkUrl'
-      | 'pageName'
-      | 'responderId'
-      | 'responderName'
-      | 'replyMessage'
-      | 'repliedAt'
-      | 'replyToName'
-      | 'mediaType'
-      | 'mediaUrl'
-      | 'mediaPreviewUrl'
-      | 'mediaName'
-      | 'latestSenderRole'
-      | 'latestSenderName'
-    >
-  >();
+  const isGenericActorName = (name?: string): boolean => {
+    const trimmed = (name || '').trim();
+    return (
+      !trimmed ||
+      trimmed === 'អតិថិជន Messenger' ||
+      trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
+      trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
+      trimmed === 'អតិថិជនថ្មី'
+    );
+  };
+
+  type ExistingInteractionFields = Pick<
+    PageInteraction,
+    | 'actorId'
+    | 'actorName'
+    | 'message'
+    | 'occurredAt'
+    | 'permalinkUrl'
+    | 'pageName'
+    | 'responderId'
+    | 'responderName'
+    | 'replyMessage'
+    | 'repliedAt'
+    | 'replyToName'
+    | 'mediaType'
+    | 'mediaUrl'
+    | 'mediaPreviewUrl'
+    | 'mediaName'
+    | 'latestSenderRole'
+    | 'latestSenderName'
+  >;
+
+  const existingById = new Map<string, ExistingInteractionFields>();
+  const existingCanonicalByPageActor = new Map<string, PageInteraction>();
+  const existingPsidOrphansByPageActor = new Map<string, PageInteraction[]>();
   for (const item of existingInteractions) {
     existingById.set(item.id, item);
+    if (item.interactionType === 'chat' && item.actorId) {
+      const key = `${item.pageId}|${item.actorId}`;
+      if (item.externalId.startsWith('chat_psid_')) {
+        const list = existingPsidOrphansByPageActor.get(key) ?? [];
+        list.push(item);
+        existingPsidOrphansByPageActor.set(key, list);
+      } else {
+        const prev = existingCanonicalByPageActor.get(key);
+        const prevReal = prev ? !isGenericActorName(prev.actorName) : false;
+        const currReal = !isGenericActorName(item.actorName);
+        if (
+          !prev ||
+          (currReal && !prevReal) ||
+          (currReal === prevReal && (item.occurredAt || '') > (prev.occurredAt || ''))
+        ) {
+          existingCanonicalByPageActor.set(key, item);
+        }
+      }
+    }
   }
 
   interface PreparedInteraction {
@@ -1004,28 +1035,117 @@ export async function applySyncedInteractionsToFirestore(
 
   const candidates: PreparedInteraction[] = [];
   const seenIds = new Set<string>();
+  const orphanIdsToDelete = new Set<string>();
+  const ownerVerifiedPageIds = new Set<string>();
 
-  for (const item of interactions) {
+  // Sort incoming items so canonical (non-chat_psid_) Graph API threads are processed before webhook placeholders
+  const sortedIncoming = [...interactions].sort((a, b) => {
+    const aPsid = a.externalId.startsWith('chat_psid_') ? 1 : 0;
+    const bPsid = b.externalId.startsWith('chat_psid_') ? 1 : 0;
+    if (aPsid !== bPsid) return aPsid - bPsid;
+    const aReal = isGenericActorName(a.actorName) ? 1 : 0;
+    const bReal = isGenericActorName(b.actorName) ? 1 : 0;
+    return aReal - bReal;
+  });
+
+  const seenCanonicalByPageActor = new Map<string, PreparedInteraction>();
+
+  for (const item of sortedIncoming) {
     const page = pageByFbId.get(item.fbPageId);
     if (!page) continue;
     if (!SCHEMA_LIMITS.DATE_PATTERN.test(item.date)) continue;
 
-    const externalId = item.externalId
+    let externalId = item.externalId
       .replace(/[^a-zA-Z0-9_-]/g, '_')
       .slice(0, SCHEMA_LIMITS.EXTERNAL_ID_MAX);
     if (!externalId || !SCHEMA_LIMITS.ID_PATTERN.test(externalId)) continue;
 
-    const interactionId = buildInteractionId(page.id, externalId);
+    const actorId = (item.actorId || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
+    const interactionType = item.interactionType === 'chat' ? 'chat' : 'comment';
+    const pageActorKey = interactionType === 'chat' && actorId ? `${page.id}|${actorId}` : '';
+
+    // 1. If a webhook placeholder matches a canonical Graph API thread already in this batch, skip creating duplicate
+    if (pageActorKey && externalId.startsWith('chat_psid_')) {
+      const batchCanonical = seenCanonicalByPageActor.get(pageActorKey);
+      if (batchCanonical) {
+        const whTime = item.repliedAt || item.occurredAt || '';
+        const baseTime = batchCanonical.repliedAt || batchCanonical.occurredAt || '';
+        if (whTime > baseTime) {
+          if (item.latestSenderRole === 'customer') {
+            batchCanonical.message =
+              sanitizeText(item.message || '', SCHEMA_LIMITS.NOTE_MAX) || batchCanonical.message;
+            batchCanonical.occurredAt =
+              sanitizeText(item.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX) ||
+              batchCanonical.occurredAt;
+            batchCanonical.latestSenderRole = 'customer';
+            batchCanonical.latestSenderName = batchCanonical.actorName;
+          } else if (item.latestSenderRole === 'responder') {
+            batchCanonical.responderId =
+              (item.responderId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX) ||
+              batchCanonical.responderId;
+            batchCanonical.responderName =
+              sanitizeText(item.responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX) ||
+              batchCanonical.responderName;
+            batchCanonical.replyMessage =
+              sanitizeText(item.replyMessage || '', SCHEMA_LIMITS.NOTE_MAX) ||
+              batchCanonical.replyMessage;
+            batchCanonical.repliedAt =
+              sanitizeText(item.repliedAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX) ||
+              batchCanonical.repliedAt;
+            batchCanonical.latestSenderRole = 'responder';
+            batchCanonical.latestSenderName =
+              sanitizeText(item.latestSenderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX) ||
+              batchCanonical.latestSenderName;
+          }
+        }
+        continue;
+      }
+
+      // 2. If a canonical Graph API doc already exists in Firestore for this (pageId, actorId), update it instead
+      const existingCanonical = existingCanonicalByPageActor.get(pageActorKey);
+      if (existingCanonical && SCHEMA_LIMITS.ID_PATTERN.test(existingCanonical.externalId)) {
+        externalId = existingCanonical.externalId;
+      }
+    }
+
+    const existingCanonicalForId =
+      pageActorKey && !externalId.startsWith('chat_psid_')
+        ? existingCanonicalByPageActor.get(pageActorKey)
+        : undefined;
+    const interactionId =
+      externalId === existingCanonicalForId?.externalId
+        ? existingCanonicalForId.id
+        : buildInteractionId(page.id, externalId);
     if (!SCHEMA_LIMITS.ID_PATTERN.test(interactionId) || seenIds.has(interactionId)) continue;
     if (excludedIds && excludedIds.has(interactionId)) continue;
     seenIds.add(interactionId);
 
+    const existing = existingById.get(interactionId);
     const pageName = sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
-    const actorName =
+    const rawActorName =
       sanitizeText(item.actorName, SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកប្រើប្រាស់ Facebook';
-    const actorId = (item.actorId || '')
-      .replace(/[^a-zA-Z0-9_-]/g, '')
-      .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
+    const actorName =
+      !isGenericActorName(rawActorName)
+        ? rawActorName
+        : existing && !isGenericActorName(existing.actorName)
+          ? existing.actorName
+          : rawActorName;
+
+    // 3. Schedule cleanup of any orphaned chat_psid_ duplicate docs in Firestore for this (pageId, actorId)
+    if (pageActorKey && !externalId.startsWith('chat_psid_')) {
+      const orphans = existingPsidOrphansByPageActor.get(pageActorKey);
+      if (orphans && orphans.length > 0) {
+        for (const orphan of orphans) {
+          if (orphan.id !== interactionId) {
+            orphanIdsToDelete.add(orphan.id);
+            ownerVerifiedPageIds.add(page.id);
+          }
+        }
+      }
+    }
+
     const message = sanitizeText(item.message || '', SCHEMA_LIMITS.NOTE_MAX);
     const occurredAt = sanitizeText(item.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
     const permalinkUrl = sanitizeText(item.permalinkUrl || '', SCHEMA_LIMITS.PERMALINK_MAX);
@@ -1042,37 +1162,16 @@ export async function applySyncedInteractionsToFirestore(
     const mediaName = sanitizeText(item.mediaName || '', SCHEMA_LIMITS.MEDIA_NAME_MAX);
     const latestSenderRole = sanitizeSenderRole(item.latestSenderRole);
     const latestSenderName = sanitizeText(
-      item.latestSenderName || '',
+      !isGenericActorName(item.latestSenderName)
+        ? item.latestSenderName || ''
+        : latestSenderRole === 'customer'
+          ? actorName
+          : item.latestSenderName || '',
       SCHEMA_LIMITS.ACTOR_NAME_MAX,
     );
     const fbPageId = sanitizeText(page.fbPageId, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
-    const interactionType = item.interactionType === 'chat' ? 'chat' : 'comment';
 
-    const existing = existingById.get(interactionId);
-    if (
-      existing &&
-      existing.actorName === actorName &&
-      existing.actorId === actorId &&
-      existing.message === message &&
-      existing.occurredAt === occurredAt &&
-      existing.permalinkUrl === permalinkUrl &&
-      existing.pageName === pageName &&
-      existing.responderId === responderId &&
-      existing.responderName === responderName &&
-      existing.replyMessage === replyMessage &&
-      existing.repliedAt === repliedAt &&
-      existing.replyToName === replyToName &&
-      (existing.mediaType || '') === mediaType &&
-      isSameMediaUrl(existing.mediaUrl, mediaUrl) &&
-      isSameMediaUrl(existing.mediaPreviewUrl, mediaPreviewUrl) &&
-      (existing.mediaName || '') === mediaName &&
-      (existing.latestSenderRole || '') === latestSenderRole &&
-      (existing.latestSenderName || '') === latestSenderName
-    ) {
-      continue;
-    }
-
-    candidates.push({
+    const prepared: PreparedInteraction = {
       interactionId,
       page,
       fbPageId,
@@ -1082,7 +1181,7 @@ export async function applySyncedInteractionsToFirestore(
       actorId,
       actorName,
       message,
-      date: item.date,
+      date: existingCanonicalForId?.date || item.date,
       occurredAt,
       permalinkUrl,
       responderId,
@@ -1097,10 +1196,64 @@ export async function applySyncedInteractionsToFirestore(
       latestSenderRole,
       latestSenderName,
       existing,
-    });
+    };
+
+    // Merge newer message/reply state from any existing orphaned chat_psid_ doc before deleting it
+    if (pageActorKey && !externalId.startsWith('chat_psid_')) {
+      const orphans = existingPsidOrphansByPageActor.get(pageActorKey);
+      if (orphans && orphans.length > 0) {
+        for (const orphan of orphans) {
+          const orphanTime = orphan.repliedAt || orphan.occurredAt || '';
+          const prepTime = prepared.repliedAt || prepared.occurredAt || '';
+          if (orphanTime > prepTime) {
+            if (orphan.latestSenderRole === 'customer') {
+              prepared.message = orphan.message || prepared.message;
+              prepared.occurredAt = orphan.occurredAt || prepared.occurredAt;
+              prepared.mediaType = orphan.mediaType || prepared.mediaType;
+              prepared.mediaUrl = orphan.mediaUrl || prepared.mediaUrl;
+              prepared.latestSenderRole = 'customer';
+              prepared.latestSenderName = prepared.actorName;
+            } else if (orphan.latestSenderRole === 'responder') {
+              prepared.replyMessage = orphan.replyMessage || prepared.replyMessage;
+              prepared.repliedAt = orphan.repliedAt || prepared.repliedAt;
+              prepared.responderId = orphan.responderId || prepared.responderId;
+              prepared.responderName = orphan.responderName || prepared.responderName;
+              prepared.latestSenderRole = 'responder';
+              prepared.latestSenderName = orphan.latestSenderName || prepared.latestSenderName;
+            }
+          }
+        }
+      }
+      seenCanonicalByPageActor.set(pageActorKey, prepared);
+    }
+
+    if (
+      existing &&
+      existing.actorName === prepared.actorName &&
+      existing.actorId === prepared.actorId &&
+      existing.message === prepared.message &&
+      existing.occurredAt === prepared.occurredAt &&
+      existing.permalinkUrl === prepared.permalinkUrl &&
+      existing.pageName === prepared.pageName &&
+      existing.responderId === prepared.responderId &&
+      existing.responderName === prepared.responderName &&
+      existing.replyMessage === prepared.replyMessage &&
+      existing.repliedAt === prepared.repliedAt &&
+      existing.replyToName === prepared.replyToName &&
+      (existing.mediaType || '') === prepared.mediaType &&
+      isSameMediaUrl(existing.mediaUrl, prepared.mediaUrl) &&
+      isSameMediaUrl(existing.mediaPreviewUrl, prepared.mediaPreviewUrl) &&
+      (existing.mediaName || '') === prepared.mediaName &&
+      (existing.latestSenderRole || '') === prepared.latestSenderRole &&
+      (existing.latestSenderName || '') === prepared.latestSenderName
+    ) {
+      continue;
+    }
+
+    candidates.push(prepared);
   }
 
-  if (candidates.length === 0) return 0;
+  if (candidates.length === 0 && orphanIdsToDelete.size === 0) return 0;
 
   // Verify parent Page documents once per unique page.id
   const verifiedPageExists = new Map<string, boolean>();
@@ -1117,7 +1270,8 @@ export async function applySyncedInteractionsToFirestore(
   }
 
   const validCandidates = candidates.filter((c) => verifiedPageExists.get(c.page.id) === true);
-  if (validCandidates.length === 0) return 0;
+  const canDeleteOrphans = orphanIdsToDelete.size > 0 && ownerVerifiedPageIds.size > 0;
+  if (validCandidates.length === 0 && !canDeleteOrphans) return 0;
 
   // For candidates missing from in-memory cache, verify existence in Firestore so we never call set on existing docs
   const missingCacheCandidates = validCandidates.filter((c) => !c.existing);
@@ -1182,7 +1336,7 @@ export async function applySyncedInteractionsToFirestore(
     );
   });
 
-  if (toWrite.length === 0) return 0;
+  if (toWrite.length === 0 && orphanIdsToDelete.size === 0) return 0;
 
   const WRITE_CHUNK = 100;
   let savedCount = 0;
@@ -1251,6 +1405,27 @@ export async function applySyncedInteractionsToFirestore(
         OperationType.WRITE,
         `${INTERACTIONS_COLLECTION}/${chunk[0]?.interactionId ?? ''}`,
       );
+    }
+  }
+
+  // Delete orphaned duplicate chat_psid_ docs once their canonical thread is persisted
+  if (orphanIdsToDelete.size > 0) {
+    const orphanList = Array.from(orphanIdsToDelete);
+    for (let i = 0; i < orphanList.length; i += WRITE_CHUNK) {
+      const chunk = orphanList.slice(i, i + WRITE_CHUNK);
+      const batch = writeBatch(db);
+      for (const orphanId of chunk) {
+        batch.delete(doc(db, INTERACTIONS_COLLECTION, orphanId));
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.DELETE,
+          `${INTERACTIONS_COLLECTION}/${chunk[0] ?? ''}`,
+        );
+      }
     }
   }
 

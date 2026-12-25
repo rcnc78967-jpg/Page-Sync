@@ -311,21 +311,32 @@ export async function persistWebhookEventsToFirestore(
         if (directSnap.exists) {
           existingDocId = directSnap.id;
           existingData = directSnap.data() ?? null;
-        } else if (actorId) {
-          // Single-field equality query (no composite index required) to reuse existing real-named thread
+        }
+        const directActorName =
+          existingData && typeof existingData['actorName'] === 'string'
+            ? existingData['actorName']
+            : '';
+        if (actorId && (!existingData || isGenericActorName(directActorName))) {
+          // Single-field equality query (no composite index required) to prefer canonical real-named thread
           const actorSnap = await db
             .collection(INTERACTION_COLLECTION)
             .where('actorId', '==', actorId)
             .limit(20)
             .get();
+          let bestScore = -1;
           let bestOccurred = '';
           for (const candidate of actorSnap.docs) {
             const cd = candidate.data();
             if (cd['pageId'] !== page.id || cd['interactionType'] !== 'chat') continue;
+            const cExt = typeof cd['externalId'] === 'string' ? cd['externalId'] : '';
+            const cName = typeof cd['actorName'] === 'string' ? cd['actorName'] : '';
             const cOcc = typeof cd['occurredAt'] === 'string' ? cd['occurredAt'] : '';
-            if (!existingData || cOcc > bestOccurred) {
+            const score =
+              (!isGenericActorName(cName) ? 2 : 0) + (!cExt.startsWith('chat_psid_') ? 1 : 0);
+            if (!existingData || score > bestScore || (score === bestScore && cOcc > bestOccurred)) {
               existingDocId = candidate.id;
               existingData = cd;
+              bestScore = score;
               bestOccurred = cOcc;
             }
           }
