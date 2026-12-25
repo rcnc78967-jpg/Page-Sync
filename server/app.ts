@@ -52,6 +52,11 @@ import {
   verifyFirebaseIdToken,
   type CloudinaryUploadKind,
 } from './cloudinary.ts';
+import {
+  isFirebaseAdminConfigured,
+  persistWebhookEventsToFirestore,
+  webhookEventKey,
+} from './firebaseAdmin.ts';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
 const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token';
@@ -518,8 +523,9 @@ export function createApiApp() {
     res.sendStatus(403);
   });
 
-  app.post('/api/facebook/webhook', (req, res) => {
+  app.post('/api/facebook/webhook', async (req, res) => {
     const { appSecret } = getFacebookCredentials();
+    let signatureVerified = false;
     if (appSecret) {
       const signature = req.headers['x-hub-signature-256'];
       const sigStr = Array.isArray(signature) ? signature[0] : signature;
@@ -528,14 +534,41 @@ export function createApiApp() {
         res.sendStatus(403);
         return;
       }
+      signatureVerified = true;
     }
 
     try {
-      processMetaWebhookPayload(req.body, (fbPageId) => {
-        // Only invalidate threadCache so opening a chat fetches fresh messages;
-        // keep livePageSyncCache warm because mergeWebhookInteractions overlays webhook events immediately.
-        invalidateThreadCacheForPage(fbPageId);
-      });
+      const emitted = processMetaWebhookPayload(
+        req.body,
+        (fbPageId) => {
+          // Only invalidate threadCache so opening a chat fetches fresh messages;
+          // keep livePageSyncCache warm because mergeWebhookInteractions overlays webhook events immediately.
+          invalidateThreadCacheForPage(fbPageId);
+        },
+        { skipBroadcast: true },
+      );
+
+      let savedEventKeys = new Set<string>();
+      if (emitted.length > 0 && isFirebaseAdminConfigured()) {
+        if (signatureVerified) {
+          const persisted = await persistWebhookEventsToFirestore(emitted);
+          savedEventKeys = persisted.savedEventKeys;
+        } else {
+          console.warn(
+            '[webhook] Skipping Admin Firestore write because FACEBOOK_APP_SECRET is not configured for signature verification.',
+          );
+        }
+      }
+
+      const receivedAt = new Date().toISOString();
+      for (const ev of emitted) {
+        broadcastPageUpdateToSse(ev.fbPageId, {
+          reason: 'webhook_chat',
+          event: ev,
+          savedToFirestore: savedEventKeys.has(webhookEventKey(ev)),
+          receivedAt,
+        });
+      }
     } catch (err) {
       console.error('Webhook processing error:', err);
     }

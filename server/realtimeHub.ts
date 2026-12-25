@@ -292,6 +292,7 @@ function toIsoTimestamp(raw: number | string | undefined): string {
 export function processMetaWebhookPayload(
   payload: unknown,
   onPageDirty?: (fbPageId: string) => void,
+  options?: { skipBroadcast?: boolean },
 ): WebhookRealtimeEvent[] {
   const data = payload as MetaWebhookPayload | null;
   if (!data || data.object !== 'page' || !Array.isArray(data.entry)) {
@@ -343,11 +344,13 @@ export function processMetaWebhookPayload(
         recordWebhookEvent(ev);
         emitted.push(ev);
         onPageDirty?.(fbPageId);
-        broadcastPageUpdateToSse(fbPageId, {
-          reason: 'webhook_chat',
-          event: ev,
-          receivedAt: new Date().toISOString(),
-        });
+        if (!options?.skipBroadcast) {
+          broadcastPageUpdateToSse(fbPageId, {
+            reason: 'webhook_chat',
+            event: ev,
+            receivedAt: new Date().toISOString(),
+          });
+        }
       }
     }
 

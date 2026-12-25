@@ -1157,23 +1157,26 @@ function WorkspaceShell() {
       }
     };
 
-    const ingestWebhookEvent = async (ev: {
-      fbPageId: string;
-      interactionType: 'chat' | 'comment';
-      externalId: string;
-      actorId?: string;
-      actorName?: string;
-      message?: string;
-      occurredAt?: string;
-      isReply?: boolean;
-      responderId?: string;
-      responderName?: string;
-      replyMessage?: string;
-      repliedAt?: string;
-      permalinkUrl?: string;
-      mediaType?: '' | 'image' | 'video' | 'audio' | 'sticker' | 'file';
-      mediaUrl?: string;
-    }) => {
+    const ingestWebhookEvent = async (
+      ev: {
+        fbPageId: string;
+        interactionType: 'chat' | 'comment';
+        externalId: string;
+        actorId?: string;
+        actorName?: string;
+        message?: string;
+        occurredAt?: string;
+        isReply?: boolean;
+        responderId?: string;
+        responderName?: string;
+        replyMessage?: string;
+        repliedAt?: string;
+        permalinkUrl?: string;
+        mediaType?: '' | 'image' | 'video' | 'audio' | 'sticker' | 'file';
+        mediaUrl?: string;
+      },
+      savedToFirestore = false,
+    ) => {
       if (closed || ev.interactionType !== 'chat') return;
       const targetPage = pagesRef.current.find(
         (p) => p.isActive && p.autoSyncEnabled && p.fbPageId === ev.fbPageId,
@@ -1259,13 +1262,17 @@ function WorkspaceShell() {
       }
 
       try {
-        await applySyncedInteractionsToFirestore(
-          uid,
-          [targetPage],
-          interactionsRef.current,
-          [syncedItem],
-          deletedInteractionIdsRef.current,
-        );
+        // When the server already persisted this webhook via Firebase Admin SDK,
+        // Firestore onSnapshot delivers the document automatically without duplicate client writes.
+        if (!savedToFirestore) {
+          await applySyncedInteractionsToFirestore(
+            uid,
+            [targetPage],
+            interactionsRef.current,
+            [syncedItem],
+            deletedInteractionIdsRef.current,
+          );
+        }
         // If this Webhook chat still needs a real Facebook name, clear cooldown so the next tick resolves it promptly
         if (isPlaceholderActorName(resolvedActorName)) {
           nameEnrichAttemptedAtRef.current.delete(targetPage.id);
@@ -1324,9 +1331,10 @@ function WorkspaceShell() {
         const parsed = JSON.parse(evt.data) as {
           fbPageId?: string;
           event?: Parameters<typeof ingestWebhookEvent>[0];
+          savedToFirestore?: boolean;
         };
         if (parsed.event && parsed.event.fbPageId && parsed.event.externalId) {
-          void ingestWebhookEvent(parsed.event);
+          void ingestWebhookEvent(parsed.event, Boolean(parsed.savedToFirestore));
           return;
         }
         if (!parsed.fbPageId) return;
