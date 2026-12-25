@@ -77,6 +77,7 @@ import {
   type FacebookBusinessPortfolio,
   type ManagedFacebookPage,
   type MetaRateLimitSnapshot,
+  type SyncedPageInteraction,
 } from './lib/facebookApi';
 import {
   applySyncedInteractionsToFirestore,
@@ -136,7 +137,8 @@ type ActiveTab =
   | 'developer';
 
 const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
-const LIVE_SYNC_INTERVAL_MS = 20000;
+const LIVE_SYNC_INTERVAL_MS = 60000;
+const WEBHOOK_RECONCILE_INTERVAL_MS = 180000;
 const LIVE_SYNC_STORAGE_KEY = 'pagepulse_live_sync_enabled';
 const NEW_CHAT_ALERT_WINDOW_MS = 15 * 60 * 1000;
 
@@ -289,11 +291,22 @@ function WorkspaceShell() {
   const lastLiveSyncMsRef = useRef<number>(0);
   const liveTickInFlightRef = useRef<boolean>(false);
   const liveRecommendedIntervalMsRef = useRef<number>(LIVE_SYNC_INTERVAL_MS);
+  const webhookActiveRef = useRef<boolean>(false);
   const initialAutoSyncCompleteRef = useRef<boolean>(false);
   const initialAutoSyncInFlightRef = useRef<boolean>(false);
   const pendingInitialPageIdsRef = useRef<Set<string>>(new Set());
   const knownInteractionIdsRef = useRef<Map<string, string>>(new Map());
   const interactionsBaselineReadyRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    webhookActiveRef.current = Boolean(fbStatus?.webhookActive);
+    if (fbStatus?.webhookActive) {
+      liveRecommendedIntervalMsRef.current = Math.max(
+        liveRecommendedIntervalMsRef.current,
+        WEBHOOK_RECONCILE_INTERVAL_MS,
+      );
+    }
+  }, [fbStatus?.webhookActive]);
 
   useEffect(() => {
     pagesRef.current = pages;
@@ -1072,7 +1085,7 @@ function WorkspaceShell() {
     .sort()
     .join(',');
 
-  // Real-time SSE Push Stream (instant updates from Meta Webhooks with zero polling overhead)
+  // Real-time Webhook-First SSE Push Stream (writes Webhook events directly to Firestore with 0 Meta API calls)
   useEffect(() => {
     if (
       !uid ||
@@ -1086,46 +1099,201 @@ function WorkspaceShell() {
       return;
     }
 
-    const pendingPageIds = new Set<string>();
-    let debounceTimer: number | null = null;
+    const pendingFallbackPageIds = new Set<string>();
+    let fallbackTimer: number | null = null;
     let closed = false;
 
-    const flushWebhookSync = () => {
-      debounceTimer = null;
-      if (closed || pendingPageIds.size === 0) return;
-      const fbIds = Array.from(pendingPageIds);
-      pendingPageIds.clear();
+    const toLocalDateKey = (iso: string): string => {
+      const parsed = new Date(iso);
+      const d = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const flushFallbackSync = () => {
+      fallbackTimer = null;
+      if (closed || pendingFallbackPageIds.size === 0) return;
+      const fbIds = Array.from(pendingFallbackPageIds);
+      pendingFallbackPageIds.clear();
       const targetPages = pagesRef.current.filter(
         (p) => p.isActive && p.autoSyncEnabled && fbIds.includes(p.fbPageId),
       );
       if (targetPages.length > 0) {
-        void runSyncForPages(targetPages, 1, true, true);
+        void runSyncForPages(targetPages, 1, true, true, { sequentialSinglePage: true });
+      }
+    };
+
+    const ingestWebhookEvent = async (ev: {
+      fbPageId: string;
+      interactionType: 'chat' | 'comment';
+      externalId: string;
+      actorId?: string;
+      actorName?: string;
+      message?: string;
+      occurredAt?: string;
+      isReply?: boolean;
+      responderId?: string;
+      responderName?: string;
+      replyMessage?: string;
+      repliedAt?: string;
+      permalinkUrl?: string;
+      mediaType?: '' | 'image' | 'video' | 'audio' | 'sticker' | 'file';
+      mediaUrl?: string;
+    }) => {
+      if (closed || ev.interactionType !== 'chat') return;
+      const targetPage = pagesRef.current.find(
+        (p) => p.isActive && p.autoSyncEnabled && p.fbPageId === ev.fbPageId,
+      );
+      if (!targetPage) return;
+
+      const occurredAt = ev.occurredAt || new Date().toISOString();
+      const existing = interactionsRef.current.find(
+        (i) =>
+          i.pageId === targetPage.id &&
+          i.interactionType === 'chat' &&
+          ((ev.actorId && i.actorId === ev.actorId) || i.externalId === ev.externalId),
+      );
+
+      const isGenericName = (name?: string) => {
+        const trimmed = (name || '').trim();
+        return (
+          !trimmed ||
+          trimmed === 'អតិថិជន Messenger' ||
+          trimmed === 'អ្នកប្រើប្រាស់ Facebook'
+        );
+      };
+      const resolvedActorName = !isGenericName(existing?.actorName)
+        ? existing!.actorName
+        : !isGenericName(ev.actorName)
+          ? ev.actorName!.trim()
+          : 'អតិថិជន Messenger';
+
+      const isReply = Boolean(ev.isReply);
+      const replyText = (ev.replyMessage || ev.message || '').trim();
+      const existingIsNewerReply =
+        !isReply && Boolean(existing?.repliedAt && existing.repliedAt > occurredAt);
+
+      const syncedItem: SyncedPageInteraction = {
+        fbPageId: ev.fbPageId,
+        interactionType: 'chat',
+        externalId: existing?.externalId || ev.externalId,
+        actorId: ev.actorId || existing?.actorId || '',
+        actorName: resolvedActorName,
+        message: isReply
+          ? existing?.message || (ev.message || '').trim()
+          : (ev.message || existing?.message || '').trim(),
+        date: existing?.date || toLocalDateKey(occurredAt),
+        occurredAt: isReply ? existing?.occurredAt || occurredAt : occurredAt,
+        permalinkUrl: ev.permalinkUrl || existing?.permalinkUrl || '',
+        responderId: isReply
+          ? ev.responderId || ev.fbPageId
+          : existing?.responderId || '',
+        responderName: isReply
+          ? ev.responderName || 'Page'
+          : existing?.responderName || '',
+        replyMessage: isReply
+          ? replyText
+          : existing?.replyMessage || '',
+        repliedAt: isReply
+          ? ev.repliedAt || occurredAt
+          : existing?.repliedAt || '',
+        replyToName: existing?.replyToName || '',
+        mediaType: ev.mediaType || existing?.mediaType || '',
+        mediaUrl: ev.mediaUrl || existing?.mediaUrl || '',
+        latestSenderRole: isReply || existingIsNewerReply ? 'responder' : 'customer',
+        latestSenderName: isReply
+          ? ev.responderName || 'Page'
+          : existingIsNewerReply
+            ? existing?.latestSenderName || existing?.responderName || 'Page'
+            : resolvedActorName,
+      };
+
+      try {
+        await applySyncedInteractionsToFirestore(
+          uid,
+          [targetPage],
+          interactionsRef.current,
+          [syncedItem],
+          deletedInteractionIdsRef.current,
+        );
+        const nowIso = new Date().toISOString();
+        lastLiveSyncMsRef.current = Date.now();
+        setLastLiveSyncAt(nowIso);
+        webhookActiveRef.current = true;
+        liveRecommendedIntervalMsRef.current = Math.max(
+          liveRecommendedIntervalMsRef.current,
+          WEBHOOK_RECONCILE_INTERVAL_MS,
+        );
+        setFbStatus((prev) =>
+          prev && (!prev.webhookActive || prev.lastWebhookEventAt !== nowIso)
+            ? { ...prev, webhookActive: true, lastWebhookEventAt: nowIso }
+            : prev,
+        );
+      } catch (err) {
+        console.error('Webhook Firestore ingest failed:', err);
       }
     };
 
     const source = new EventSource('/api/facebook/stream', { withCredentials: true });
 
+    const handleConnected = (evt: MessageEvent<string>) => {
+      try {
+        const parsed = JSON.parse(evt.data) as {
+          webhookSummary?: { activePages?: number; lastEventAt?: string | null };
+        };
+        const activeCount = parsed.webhookSummary?.activePages ?? 0;
+        if (activeCount > 0) {
+          webhookActiveRef.current = true;
+          liveRecommendedIntervalMsRef.current = Math.max(
+            liveRecommendedIntervalMsRef.current,
+            WEBHOOK_RECONCILE_INTERVAL_MS,
+          );
+          setFbStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  webhookActive: true,
+                  webhookActivePages: activeCount,
+                  lastWebhookEventAt:
+                    parsed.webhookSummary?.lastEventAt ?? prev.lastWebhookEventAt ?? null,
+                }
+              : prev,
+          );
+        }
+      } catch {
+        // Ignore malformed connected payload
+      }
+    };
+
     const handlePageUpdate = (evt: MessageEvent<string>) => {
       try {
-        const parsed = JSON.parse(evt.data) as { fbPageId?: string };
-        if (!parsed.fbPageId) return;
-        pendingPageIds.add(parsed.fbPageId);
-        if (debounceTimer !== null) {
-          window.clearTimeout(debounceTimer);
+        const parsed = JSON.parse(evt.data) as {
+          fbPageId?: string;
+          event?: Parameters<typeof ingestWebhookEvent>[0];
+        };
+        if (parsed.event && parsed.event.fbPageId && parsed.event.externalId) {
+          void ingestWebhookEvent(parsed.event);
+          return;
         }
-        debounceTimer = window.setTimeout(flushWebhookSync, 250);
+        if (!parsed.fbPageId) return;
+        pendingFallbackPageIds.add(parsed.fbPageId);
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+        }
+        fallbackTimer = window.setTimeout(flushFallbackSync, 1500);
       } catch {
         // Ignore malformed SSE payload
       }
     };
 
+    source.addEventListener('connected', handleConnected as EventListener);
     source.addEventListener('page_update', handlePageUpdate as EventListener);
 
     return () => {
       closed = true;
-      if (debounceTimer !== null) {
-        window.clearTimeout(debounceTimer);
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
       }
+      source.removeEventListener('connected', handleConnected as EventListener);
       source.removeEventListener('page_update', handlePageUpdate as EventListener);
       source.close();
     };
@@ -1272,9 +1440,15 @@ function WorkspaceShell() {
       }, delayMs);
     };
 
+    const getEffectiveLiveIntervalMs = () =>
+      Math.max(
+        webhookActiveRef.current ? WEBHOOK_RECONCILE_INTERVAL_MS : LIVE_SYNC_INTERVAL_MS,
+        liveRecommendedIntervalMsRef.current,
+      );
+
     const executeLiveTick = async () => {
       if (cancelled) return;
-      const targetInterval = Math.max(LIVE_SYNC_INTERVAL_MS, liveRecommendedIntervalMsRef.current);
+      const targetInterval = getEffectiveLiveIntervalMs();
       if (document.visibilityState !== 'visible') {
         scheduleNextTick(targetInterval);
         return;
@@ -1322,15 +1496,15 @@ function WorkspaceShell() {
       } finally {
         liveTickInFlightRef.current = false;
         const elapsed = Date.now() - startedAt;
-        const nextInterval = Math.max(LIVE_SYNC_INTERVAL_MS, liveRecommendedIntervalMsRef.current);
+        const nextInterval = getEffectiveLiveIntervalMs();
         scheduleNextTick(Math.max(1000, nextInterval - elapsed));
       }
     };
 
-    scheduleNextTick(Math.max(LIVE_SYNC_INTERVAL_MS, liveRecommendedIntervalMsRef.current));
+    scheduleNextTick(getEffectiveLiveIntervalMs());
 
     const handleVisibilityChange = () => {
-      const nextInterval = Math.max(LIVE_SYNC_INTERVAL_MS, liveRecommendedIntervalMsRef.current);
+      const nextInterval = getEffectiveLiveIntervalMs();
       if (
         document.visibilityState === 'visible' &&
         !liveTickInFlightRef.current &&
@@ -2198,6 +2372,7 @@ function WorkspaceShell() {
               liveSyncing={liveSyncing}
               currentSyncPageLabel={currentSyncPageLabel}
               syncPhase={syncPhase}
+              webhookActive={Boolean(fbStatus?.webhookActive)}
               snapshot={liveRateLimit}
               onSnapshotChange={setLiveRateLimit}
               onNavigateSettings={() => setActiveTab('pages')}

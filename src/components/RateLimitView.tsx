@@ -17,6 +17,7 @@ interface RateLimitViewProps {
   liveSyncing: boolean;
   currentSyncPageLabel: string | null;
   syncPhase?: 'initial-single' | 'live-all';
+  webhookActive?: boolean;
   snapshot: MetaRateLimitSnapshot | null;
   onSnapshotChange: (snapshot: MetaRateLimitSnapshot) => void;
   onNavigateSettings: () => void;
@@ -562,6 +563,7 @@ export function RateLimitView({
   liveSyncing,
   currentSyncPageLabel,
   syncPhase = 'initial-single',
+  webhookActive = false,
   snapshot,
   onSnapshotChange,
   onNavigateSettings,
@@ -657,10 +659,27 @@ export function RateLimitView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg border ${
+                    webhookActive
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                      : 'bg-slate-50 text-slate-600 border-slate-200/80'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      webhookActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                    }`}
+                  />
+                  {webhookActive
+                    ? 'Webhook-First: សកម្ម (0% API)'
+                    : 'Webhook-First: រង់ចាំសារ (Fallback 60s)'}
+                </span>
+
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200/80">
                   <Shield3D className="w-3.5 h-3.5" />
                   {syncPhase === 'live-all'
-                    ? `Live Auto-Sync: គ្រប់ Page ${liveSyncEnabled ? '(បើក)' : '(បិទ)'}`
+                    ? `Live Reconcile: គ្រប់ Page ${liveSyncEnabled ? '(បើក)' : '(បិទ)'}`
                     : `Auto-Sync ដំបូង: ម្ដង 1 Page ${liveSyncEnabled ? '(បើក)' : '(បិទ)'}`}
                 </span>
 

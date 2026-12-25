@@ -126,15 +126,23 @@ function computeAdaptiveLiveIntervalMs(
   webhookActive: boolean,
 ): number {
   if (webhookActive) {
-    // Webhooks push events in <1s; Graph fallback reconciliation stays light at 60s
-    return 60_000;
+    // Webhook-first: Meta pushes events in <1s with 0% API usage; Graph reconciliation runs lightly every 3 minutes
+    return usagePct >= 60 ? 300_000 : 180_000;
   }
-  if (usagePct >= 80) return 90_000;
-  if (usagePct >= 60) return 60_000;
-  if (usagePct >= 40) return 45_000;
-  if (usagePct >= 20) return 30_000;
-  const pageScaled = Math.max(20_000, Math.min(45_000, Math.max(1, activePageCount) * 10_000));
+  if (usagePct >= 80) return 180_000;
+  if (usagePct >= 60) return 120_000;
+  if (usagePct >= 40) return 90_000;
+  const pageScaled = Math.max(60_000, Math.min(120_000, Math.max(1, activePageCount) * 3_000));
   return pageScaled;
+}
+
+function invalidateThreadCacheForPage(fbPageId: string): void {
+  const prefix = `${fbPageId}:`;
+  for (const key of threadCache.keys()) {
+    if (key.startsWith(prefix)) {
+      threadCache.delete(key);
+    }
+  }
 }
 
 function invalidateLiveCacheForPage(fbPageId: string): void {
@@ -144,11 +152,7 @@ function invalidateLiveCacheForPage(fbPageId: string): void {
       livePageSyncCache.delete(key);
     }
   }
-  for (const key of threadCache.keys()) {
-    if (key.startsWith(prefix)) {
-      threadCache.delete(key);
-    }
-  }
+  invalidateThreadCacheForPage(fbPageId);
 }
 
 function mergeWebhookInteractions(
@@ -528,7 +532,9 @@ export function createApiApp() {
 
     try {
       processMetaWebhookPayload(req.body, (fbPageId) => {
-        invalidateLiveCacheForPage(fbPageId);
+        // Only invalidate threadCache so opening a chat fetches fresh messages;
+        // keep livePageSyncCache warm because mergeWebhookInteractions overlays webhook events immediately.
+        invalidateThreadCacheForPage(fbPageId);
       });
     } catch (err) {
       console.error('Webhook processing error:', err);
@@ -603,17 +609,6 @@ export function createApiApp() {
     if (!session) {
       res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
       return;
-    }
-
-    if (session.pages.size === 0) {
-      try {
-        const freshPages = await fetchManagedPages(session.accessToken);
-        for (const p of freshPages) {
-          session.pages.set(p.id, p);
-        }
-      } catch {
-        // Continue stream registration even if page cache warm-up fails
-      }
     }
 
     res.setHeader('Content-Type', 'text/event-stream');
