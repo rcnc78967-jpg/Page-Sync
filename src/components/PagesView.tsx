@@ -64,6 +64,7 @@ interface PagesViewProps {
   onEditPage: (page: FacebookPage) => void;
   onToggleActive: (page: FacebookPage) => Promise<void>;
   onRequestDeletePage: (page: FacebookPage) => void;
+  onRequestDeleteAllPages: (pages: FacebookPage[]) => void;
   onOpenLogReport: (pageId: string, date: string) => void;
   onInspectPageInteractions: (page: FacebookPage) => void;
 }
@@ -97,6 +98,7 @@ export function PagesView({
   onEditPage,
   onToggleActive,
   onRequestDeletePage,
+  onRequestDeleteAllPages,
   onOpenLogReport,
   onInspectPageInteractions,
 }: PagesViewProps) {
@@ -379,6 +381,16 @@ export function PagesView({
             គ្រប់គ្រងឈ្មោះ Page គោលដៅប្រចាំថ្ងៃ និងការភ្ជាប់ទាញទិន្នន័យស្វ័យប្រវត្តិ
           </p>
         </div>
+        {pages.length > 0 && (
+          <button
+            type="button"
+            onClick={() => onRequestDeleteAllPages(pages)}
+            className="btn-animated inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+          >
+            <Trash3D className="w-4 h-4" />
+            <span>លុបទាំងអស់ (Delete all)</span>
+          </button>
+        )}
       </div>
 
       {pages.length === 0 ? (

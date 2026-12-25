@@ -372,34 +372,175 @@ export interface GraphUsageInfo {
   estimatedRegainMinutes: number;
 }
 
-function parseGraphUsageInfo(resp: Response): GraphUsageInfo {
+export interface MetaRateLimitBucket {
+  callCount: number;
+  totalCpuTime: number;
+  totalTime: number;
+  estimatedRegainMinutes: number;
+  maxPct: number;
+}
+
+export interface MetaPageRateLimitEntry extends MetaRateLimitBucket {
+  pageId: string;
+  updatedAt: string;
+}
+
+export interface MetaBusinessUseCaseEntry extends MetaRateLimitBucket {
+  objectId: string;
+  type: string;
+  updatedAt: string;
+}
+
+export interface MetaRateLimitHistoryPoint {
+  timestamp: string;
+  appCallCount: number;
+  appCpuTime: number;
+  appTotalTime: number;
+  appMaxPct: number;
+  pageMaxPct: number;
+  bucMaxPct: number;
+  overallMaxPct: number;
+}
+
+export interface MetaRateLimitSnapshot {
+  appUsage: MetaRateLimitBucket;
+  pageUsages: MetaPageRateLimitEntry[];
+  businessUseCases: MetaBusinessUseCaseEntry[];
+  history: MetaRateLimitHistoryPoint[];
+  maxUsagePct: number;
+  estimatedRegainMinutes: number;
+  totalTrackedCalls: number;
+  rateLimitedEvents: number;
+  lastUpdatedAt: string | null;
+  hasHeaderData: boolean;
+}
+
+interface RawMetaUsageHeader {
+  type?: string;
+  call_count?: number;
+  total_cputime?: number;
+  total_time?: number;
+  estimated_time_to_regain_access?: number;
+}
+
+const MAX_RATE_LIMIT_HISTORY = 60;
+const MAX_TRACKED_PAGES = 200;
+const MAX_TRACKED_BUC = 300;
+const GRAPH_PAGE_ID_PATH_REGEX = /\/v\d+\.\d+\/(\d{5,})(?:\/|$)/;
+
+const telemetryState: {
+  appUsage: MetaRateLimitBucket;
+  pageUsages: Map<string, MetaPageRateLimitEntry>;
+  businessUseCases: Map<string, MetaBusinessUseCaseEntry>;
+  history: MetaRateLimitHistoryPoint[];
+  totalTrackedCalls: number;
+  rateLimitedEvents: number;
+  lastUpdatedAt: string | null;
+  hasHeaderData: boolean;
+} = {
+  appUsage: {
+    callCount: 0,
+    totalCpuTime: 0,
+    totalTime: 0,
+    estimatedRegainMinutes: 0,
+    maxPct: 0,
+  },
+  pageUsages: new Map(),
+  businessUseCases: new Map(),
+  history: [],
+  totalTrackedCalls: 0,
+  rateLimitedEvents: 0,
+  lastUpdatedAt: null,
+  hasHeaderData: false,
+};
+
+function clampUsagePct(val: unknown): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(200, Math.round(num * 10) / 10);
+}
+
+function toUsageBucket(raw: RawMetaUsageHeader): MetaRateLimitBucket {
+  const callCount = clampUsagePct(raw.call_count);
+  const totalCpuTime = clampUsagePct(raw.total_cputime);
+  const totalTime = clampUsagePct(raw.total_time);
+  const regainRaw = Number(raw.estimated_time_to_regain_access);
+  const estimatedRegainMinutes =
+    Number.isFinite(regainRaw) && regainRaw > 0 ? Math.round(regainRaw) : 0;
+  return {
+    callCount,
+    totalCpuTime,
+    totalTime,
+    estimatedRegainMinutes,
+    maxPct: Math.max(callCount, totalCpuTime, totalTime),
+  };
+}
+
+function extractPageIdFromGraphUrl(urlHint?: string): string | null {
+  if (!urlHint) return null;
+  try {
+    const parsed = new URL(urlHint);
+    const match = GRAPH_PAGE_ID_PATH_REGEX.exec(parsed.pathname);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+function setBoundedMapEntry<T>(map: Map<string, T>, key: string, value: T, limit: number): void {
+  if (!map.has(key) && map.size >= limit) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+function parseGraphUsageInfo(resp: Response, urlHint?: string): GraphUsageInfo {
+  telemetryState.totalTrackedCalls += 1;
+
+  const nowIso = new Date().toISOString();
+  const pageId = extractPageIdFromGraphUrl(urlHint);
   let maxPct = 0;
   let estimatedRegainMinutes = 0;
+  let sawAnyHeader = false;
+  let callPageMaxPct = 0;
+  let callBucMaxPct = 0;
 
-  for (const headerName of ['x-app-usage', 'x-page-usage']) {
-    const raw = resp.headers.get(headerName);
-    if (!raw) continue;
+  const appRaw = resp.headers.get('x-app-usage');
+  if (appRaw) {
     try {
-      const parsed = JSON.parse(raw) as {
-        call_count?: number;
-        total_cputime?: number;
-        total_time?: number;
-        estimated_time_to_regain_access?: number;
-      };
-      maxPct = Math.max(
-        maxPct,
-        Number(parsed.call_count || 0),
-        Number(parsed.total_cputime || 0),
-        Number(parsed.total_time || 0),
-      );
-      if (typeof parsed.estimated_time_to_regain_access === 'number') {
-        estimatedRegainMinutes = Math.max(
-          estimatedRegainMinutes,
-          parsed.estimated_time_to_regain_access,
+      const parsed = JSON.parse(appRaw) as RawMetaUsageHeader;
+      const bucket = toUsageBucket(parsed);
+      telemetryState.appUsage = bucket;
+      sawAnyHeader = true;
+      maxPct = Math.max(maxPct, bucket.maxPct);
+      estimatedRegainMinutes = Math.max(estimatedRegainMinutes, bucket.estimatedRegainMinutes);
+    } catch {
+      // Ignore malformed x-app-usage header
+    }
+  }
+
+  const pageRaw = resp.headers.get('x-page-usage');
+  if (pageRaw) {
+    try {
+      const parsed = JSON.parse(pageRaw) as RawMetaUsageHeader;
+      const bucket = toUsageBucket(parsed);
+      sawAnyHeader = true;
+      callPageMaxPct = Math.max(callPageMaxPct, bucket.maxPct);
+      maxPct = Math.max(maxPct, bucket.maxPct);
+      estimatedRegainMinutes = Math.max(estimatedRegainMinutes, bucket.estimatedRegainMinutes);
+      if (pageId) {
+        setBoundedMapEntry(
+          telemetryState.pageUsages,
+          pageId,
+          { pageId, ...bucket, updatedAt: nowIso },
+          MAX_TRACKED_PAGES,
         );
       }
     } catch {
-      // Ignore malformed usage header
+      // Ignore malformed x-page-usage header
     }
   }
 
@@ -407,29 +548,28 @@ function parseGraphUsageInfo(resp: Response): GraphUsageInfo {
   const bucRaw = resp.headers.get('x-business-use-case-usage');
   if (bucRaw) {
     try {
-      const bucParsed = JSON.parse(bucRaw) as Record<
-        string,
-        Array<{
-          type?: string;
-          call_count?: number;
-          total_cputime?: number;
-          total_time?: number;
-          estimated_time_to_regain_access?: number;
-        }>
-      >;
-      for (const entries of Object.values(bucParsed)) {
+      const bucParsed = JSON.parse(bucRaw) as Record<string, RawMetaUsageHeader[]>;
+      for (const [objectId, entries] of Object.entries(bucParsed)) {
         if (!Array.isArray(entries)) continue;
         for (const entry of entries) {
-          maxPct = Math.max(
-            maxPct,
-            Number(entry.call_count || 0),
-            Number(entry.total_cputime || 0),
-            Number(entry.total_time || 0),
+          const bucket = toUsageBucket(entry);
+          const type =
+            typeof entry.type === 'string' && entry.type.trim()
+              ? entry.type.trim().slice(0, 64)
+              : 'pages';
+          sawAnyHeader = true;
+          callBucMaxPct = Math.max(callBucMaxPct, bucket.maxPct);
+          maxPct = Math.max(maxPct, bucket.maxPct);
+          estimatedRegainMinutes = Math.max(
+            estimatedRegainMinutes,
+            bucket.estimatedRegainMinutes,
           );
-          if (typeof entry.estimated_time_to_regain_access === 'number') {
-            estimatedRegainMinutes = Math.max(
-              estimatedRegainMinutes,
-              entry.estimated_time_to_regain_access,
+          if (/^[0-9a-zA-Z_-]{1,64}$/.test(objectId)) {
+            setBoundedMapEntry(
+              telemetryState.businessUseCases,
+              `${objectId}:${type}`,
+              { objectId, type, ...bucket, updatedAt: nowIso },
+              MAX_TRACKED_BUC,
             );
           }
         }
@@ -439,7 +579,103 @@ function parseGraphUsageInfo(resp: Response): GraphUsageInfo {
     }
   }
 
+  if (resp.status === 429 || maxPct >= 100) {
+    telemetryState.rateLimitedEvents += 1;
+  }
+
+  if (sawAnyHeader) {
+    telemetryState.hasHeaderData = true;
+    telemetryState.lastUpdatedAt = nowIso;
+
+    let highestPagePct = callPageMaxPct;
+    for (const p of telemetryState.pageUsages.values()) {
+      highestPagePct = Math.max(highestPagePct, p.maxPct);
+    }
+    let highestBucPct = callBucMaxPct;
+    for (const b of telemetryState.businessUseCases.values()) {
+      highestBucPct = Math.max(highestBucPct, b.maxPct);
+    }
+
+    const app = telemetryState.appUsage;
+    const point: MetaRateLimitHistoryPoint = {
+      timestamp: nowIso,
+      appCallCount: app.callCount,
+      appCpuTime: app.totalCpuTime,
+      appTotalTime: app.totalTime,
+      appMaxPct: app.maxPct,
+      pageMaxPct: highestPagePct,
+      bucMaxPct: highestBucPct,
+      overallMaxPct: Math.max(app.maxPct, highestPagePct, highestBucPct),
+    };
+
+    const last = telemetryState.history[telemetryState.history.length - 1];
+    const lastMs = last ? Date.parse(last.timestamp) : 0;
+    const nowMs = Date.parse(nowIso);
+    if (last && nowMs - lastMs < 1500) {
+      telemetryState.history[telemetryState.history.length - 1] = {
+        timestamp: nowIso,
+        appCallCount: Math.max(last.appCallCount, point.appCallCount),
+        appCpuTime: Math.max(last.appCpuTime, point.appCpuTime),
+        appTotalTime: Math.max(last.appTotalTime, point.appTotalTime),
+        appMaxPct: Math.max(last.appMaxPct, point.appMaxPct),
+        pageMaxPct: Math.max(last.pageMaxPct, point.pageMaxPct),
+        bucMaxPct: Math.max(last.bucMaxPct, point.bucMaxPct),
+        overallMaxPct: Math.max(last.overallMaxPct, point.overallMaxPct),
+      };
+    } else {
+      telemetryState.history.push(point);
+      if (telemetryState.history.length > MAX_RATE_LIMIT_HISTORY) {
+        telemetryState.history.splice(0, telemetryState.history.length - MAX_RATE_LIMIT_HISTORY);
+      }
+    }
+  }
+
   return { usagePct: maxPct, estimatedRegainMinutes };
+}
+
+export function getMetaRateLimitSnapshot(filterPageIds?: Set<string>): MetaRateLimitSnapshot {
+  const pageUsages = Array.from(telemetryState.pageUsages.values())
+    .filter((entry) => !filterPageIds || filterPageIds.size === 0 || filterPageIds.has(entry.pageId))
+    .sort((a, b) => b.maxPct - a.maxPct || b.updatedAt.localeCompare(a.updatedAt));
+
+  const businessUseCases = Array.from(telemetryState.businessUseCases.values())
+    .filter(
+      (entry) => !filterPageIds || filterPageIds.size === 0 || filterPageIds.has(entry.objectId),
+    )
+    .sort((a, b) => b.maxPct - a.maxPct || b.updatedAt.localeCompare(a.updatedAt));
+
+  let maxUsagePct = telemetryState.appUsage.maxPct;
+  let estimatedRegainMinutes = telemetryState.appUsage.estimatedRegainMinutes;
+  for (const p of pageUsages) {
+    maxUsagePct = Math.max(maxUsagePct, p.maxPct);
+    estimatedRegainMinutes = Math.max(estimatedRegainMinutes, p.estimatedRegainMinutes);
+  }
+  for (const b of businessUseCases) {
+    maxUsagePct = Math.max(maxUsagePct, b.maxPct);
+    estimatedRegainMinutes = Math.max(estimatedRegainMinutes, b.estimatedRegainMinutes);
+  }
+
+  return {
+    appUsage: { ...telemetryState.appUsage },
+    pageUsages: pageUsages.slice(0, 60),
+    businessUseCases: businessUseCases.slice(0, 60),
+    history: telemetryState.history.slice(-MAX_RATE_LIMIT_HISTORY),
+    maxUsagePct,
+    estimatedRegainMinutes,
+    totalTrackedCalls: telemetryState.totalTrackedCalls,
+    rateLimitedEvents: telemetryState.rateLimitedEvents,
+    lastUpdatedAt: telemetryState.lastUpdatedAt,
+    hasHeaderData: telemetryState.hasHeaderData,
+  };
+}
+
+export async function probeMetaAppRateLimit(
+  accessToken: string,
+  filterPageIds?: Set<string>,
+): Promise<MetaRateLimitSnapshot> {
+  const url = `${GRAPH_BASE}/me?fields=id&access_token=${encodeURIComponent(accessToken)}`;
+  await fetchGraphJson<{ id?: string; error?: { code?: number; message?: string } }>(url, 6000);
+  return getMetaRateLimitSnapshot(filterPageIds);
 }
 
 const META_RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80001, 80002, 80006]);
@@ -465,13 +701,17 @@ async function fetchGraphJson<T>(
   estimatedRegainMinutes: number;
 }> {
   const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  const { usagePct, estimatedRegainMinutes } = parseGraphUsageInfo(resp);
+  const { usagePct, estimatedRegainMinutes } = parseGraphUsageInfo(resp, url);
   const text = await resp.text();
   try {
+    const parsed = JSON.parse(text) as T & { error?: { code?: number } };
+    if (resp.status !== 429 && usagePct < 100 && isMetaRateLimitCode(parsed?.error?.code)) {
+      telemetryState.rateLimitedEvents += 1;
+    }
     return {
       ok: resp.ok,
       status: resp.status,
-      body: JSON.parse(text) as T,
+      body: parsed,
       usagePct,
       estimatedRegainMinutes,
     };

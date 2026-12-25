@@ -21,7 +21,9 @@ import {
   fetchInteractionThread,
   fetchManagedAssets,
   fetchManagedPages,
+  getMetaRateLimitSnapshot,
   isMetaRateLimitErrorMessage,
+  probeMetaAppRateLimit,
   sendInteractionReply,
   sendMessengerSenderAction,
   subscribePageToAppWebhook,
@@ -368,7 +370,14 @@ export function createApiApp() {
         appId,
         appSecret,
       );
-      const managedPages = await fetchManagedPages(longLivedToken);
+      // Preloading pages here is best-effort because /api/facebook/pages refreshes them immediately after login.
+      // Doing this non-fatally prevents transient Meta rate limits or Business Portfolio timeouts from blocking OAuth.
+      let managedPages: Awaited<ReturnType<typeof fetchManagedPages>> = [];
+      try {
+        managedPages = await fetchManagedPages(longLivedToken);
+      } catch (pagesErr) {
+        console.warn('Facebook OAuth preload pages warning:', pagesErr);
+      }
       const encryptedSessionCookie = createEncryptedSession(longLivedToken, managedPages);
 
       res.cookie(SESSION_COOKIE_NAME, encryptedSessionCookie, {
@@ -378,10 +387,22 @@ export function createApiApp() {
       res.type('html').send(renderOAuthCallbackHtml(true));
     } catch (err) {
       console.error('Facebook OAuth callback error:', err);
-      res
-        .status(500)
-        .type('html')
-        .send(renderOAuthCallbackHtml(false, 'មិនអាចភ្ជាប់គណនី Facebook បានទេ។'));
+      const rawMsg = err instanceof Error ? err.message : '';
+      const safeMsg = rawMsg
+        .replace(/access_token=[^&\s]+/gi, 'access_token=***')
+        .replace(/client_secret=[^&\s]+/gi, 'client_secret=***')
+        .replace(/EAA[A-Za-z0-9_-]{20,}/g, '***')
+        .trim()
+        .slice(0, 220);
+      const isRateLimit = /\(#(?:4|17|32|613|80001|80002|80006)\)|rate limit|request limit/i.test(
+        rawMsg,
+      );
+      const userMsg = isRateLimit
+        ? 'Meta Graph API កំពុងជាប់ Limit បណ្ដោះអាសន្ន — សូមរង់ចាំ ២–៥ នាទី រួចសាកល្បងភ្ជាប់ម្ដងទៀត។'
+        : safeMsg
+          ? `មិនអាចភ្ជាប់គណនី Facebook បានទេ (${safeMsg})`
+          : 'មិនអាចភ្ជាប់គណនី Facebook បានទេ។';
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, userMsg));
     }
   });
 
@@ -678,7 +699,8 @@ export function createApiApp() {
       if (oldestKey) livePageSyncCache.delete(oldestKey);
     }
 
-    const CONCURRENCY = 3;
+    // Initial/manual sync runs 1 page at a time to avoid Meta rate-limit spikes; normal Live Auto-Sync uses 3 concurrent pages
+    const CONCURRENCY = liveMode ? 3 : 1;
     for (let i = 0; i < requestedPageIds.length; i += CONCURRENCY) {
       const batchIds = requestedPageIds.slice(i, i + CONCURRENCY);
       await Promise.all(
@@ -892,6 +914,15 @@ export function createApiApp() {
       ? Math.max(30_000, maxRetryAfterMs)
       : computeAdaptiveLiveIntervalMs(maxUsagePct, requestedPageIds.length, anyWebhookActive);
 
+    const sessionPageIds = new Set(session.pages.keys());
+    const rawSnapshot = getMetaRateLimitSnapshot(
+      sessionPageIds.size > 0 ? sessionPageIds : undefined,
+    );
+    const rateLimitSnapshot =
+      sessionPageIds.size > 0
+        ? rawSnapshot
+        : { ...rawSnapshot, pageUsages: [], businessUseCases: [] };
+
     res.json({
       results,
       interactions,
@@ -903,7 +934,39 @@ export function createApiApp() {
       retryAfterSec: maxRetryAfterMs > 0 ? Math.ceil(maxRetryAfterMs / 1000) : 0,
       recommendedIntervalMs,
       webhookActive: anyWebhookActive,
+      rateLimitSnapshot,
     });
+  });
+
+  // 6b. Real Meta Application Rate Limit telemetry snapshot (optional ?probe=1 sends 1 lightweight /me check)
+  app.get('/api/facebook/rate-limit', async (req, res) => {
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+
+    const shouldProbe = req.query['probe'] === '1' || req.query['probe'] === 'true';
+    const sessionPageIds = new Set(session.pages.keys());
+    const filterSet = sessionPageIds.size > 0 ? sessionPageIds : undefined;
+
+    try {
+      const rawSnapshot = shouldProbe
+        ? await probeMetaAppRateLimit(session.accessToken, filterSet)
+        : getMetaRateLimitSnapshot(filterSet);
+      const snapshot =
+        sessionPageIds.size > 0
+          ? rawSnapshot
+          : { ...rawSnapshot, pageUsages: [], businessUseCases: [] };
+      res.json(snapshot);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'មិនអាចពិនិត្យ Application Rate Limit ពី Meta បានទេ។';
+      res.status(502).json({ error: message });
+    }
   });
 
   // 7. Fetch full conversation/comment thread including image, video, audio/voice attachments

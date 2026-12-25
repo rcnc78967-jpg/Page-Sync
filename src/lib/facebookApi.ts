@@ -75,6 +75,49 @@ export interface SyncedPageInteraction {
   latestSenderName?: string;
 }
 
+export interface MetaRateLimitBucket {
+  callCount: number;
+  totalCpuTime: number;
+  totalTime: number;
+  estimatedRegainMinutes: number;
+  maxPct: number;
+}
+
+export interface MetaPageRateLimitEntry extends MetaRateLimitBucket {
+  pageId: string;
+  updatedAt: string;
+}
+
+export interface MetaBusinessUseCaseEntry extends MetaRateLimitBucket {
+  objectId: string;
+  type: string;
+  updatedAt: string;
+}
+
+export interface MetaRateLimitHistoryPoint {
+  timestamp: string;
+  appCallCount: number;
+  appCpuTime: number;
+  appTotalTime: number;
+  appMaxPct: number;
+  pageMaxPct: number;
+  bucMaxPct: number;
+  overallMaxPct: number;
+}
+
+export interface MetaRateLimitSnapshot {
+  appUsage: MetaRateLimitBucket;
+  pageUsages: MetaPageRateLimitEntry[];
+  businessUseCases: MetaBusinessUseCaseEntry[];
+  history: MetaRateLimitHistoryPoint[];
+  maxUsagePct: number;
+  estimatedRegainMinutes: number;
+  totalTrackedCalls: number;
+  rateLimitedEvents: number;
+  lastUpdatedAt: string | null;
+  hasHeaderData: boolean;
+}
+
 export interface SyncResponse {
   results: SyncedPageMetric[];
   interactions: SyncedPageInteraction[];
@@ -86,6 +129,7 @@ export interface SyncResponse {
   retryAfterSec?: number;
   recommendedIntervalMs?: number;
   webhookActive?: boolean;
+  rateLimitSnapshot?: MetaRateLimitSnapshot;
 }
 
 export function isTrustedOAuthOrigin(origin: string): boolean {
@@ -351,5 +395,20 @@ export async function subscribeFacebookWebhooks(fbPageIds?: string[]): Promise<{
     failedCount: body.failedCount ?? 0,
     errors: body.errors ?? [],
   };
+}
+
+export async function fetchFacebookRateLimit(probe = false): Promise<MetaRateLimitSnapshot> {
+  const qs = probe ? '?probe=1' : '';
+  const resp = await fetch(`/api/facebook/rate-limit${qs}`, {
+    credentials: 'include',
+  });
+  const body = await safeReadJson<MetaRateLimitSnapshot & { error?: string }>(
+    resp,
+    'ម៉ាស៊ីនមេមិនឆ្លើយតបជាទម្រង់ JSON (/api/facebook/rate-limit)។',
+  );
+  if (!resp.ok) {
+    throw new Error(body.error || 'មិនអាចទាញទិន្នន័យ Application Rate Limit ពី Meta បានទេ។');
+  }
+  return body;
 }
 

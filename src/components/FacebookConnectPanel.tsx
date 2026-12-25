@@ -13,7 +13,6 @@ import {
   getFacebookAuthUrl,
   isTrustedOAuthOrigin,
   subscribeFacebookWebhooks,
-  type AssetShareScope,
   type FacebookAccountInfo,
   type FacebookAuthStatus,
   type FacebookBusinessPortfolio,
@@ -65,7 +64,6 @@ export function FacebookConnectPanel({
   const [importingSelected, setImportingSelected] = useState(false);
   const [importingAll, setImportingAll] = useState(false);
   const [refreshingList, setRefreshingList] = useState(false);
-  const [assetScope, setAssetScope] = useState<AssetShareScope>('both');
   const [assetFilter, setAssetFilter] = useState<AssetViewFilter>('all');
   const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
@@ -149,11 +147,11 @@ export function FacebookConnectPanel({
     });
   }, [unlinkedPages]);
 
-  const handleConnect = async (scopeToUse = assetScope) => {
+  const handleConnect = async () => {
     setError(null);
     setConnecting(true);
     try {
-      const url = await getFacebookAuthUrl({ assetScope: scopeToUse });
+      const url = await getFacebookAuthUrl({ assetScope: 'both' });
       const popup = window.open(url, 'oauth_popup', 'width=620,height=740');
       if (!popup) {
         setConnecting(false);
@@ -464,11 +462,8 @@ export function FacebookConnectPanel({
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            ភ្ជាប់ Facebook Page ផ្ទាល់ (Auto-Sync ប្រចាំថ្ងៃ)
+            ភ្ជាប់ Facebook Page ផ្ទាល់
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            ភ្ជាប់ជាមួយ Meta Graph API ដើម្បីទាញសារ Messenger Chat រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ (សន្សំកូតា API)
-          </p>
         </div>
 
         {status?.connected ? (
@@ -528,53 +523,6 @@ export function FacebookConnectPanel({
           </button>
         )}
       </div>
-
-      {status?.configured && (
-        <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-          <div className="text-xs font-medium text-slate-800">
-            Select the business assets to share with PagePulse (ប្រភព Asset ពេលភ្ជាប់ Meta OAuth)៖
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setAssetScope('both')}
-              className={`btn-animated inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-                assetScope === 'both'
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <Briefcase3D className="w-4 h-4" />
-              <UserCheck3D className="w-4 h-4" />
-              <span>ទាំង Business portfolio &amp; Your account (ណែនាំ)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAssetScope('business')}
-              className={`btn-animated inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-                assetScope === 'business'
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <Briefcase3D className="w-4 h-4" />
-              <span>Business portfolio ប៉ុណ្ណោះ</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAssetScope('account')}
-              className={`btn-animated inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-                assetScope === 'account'
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <UserCheck3D className="w-4 h-4" />
-              <span>Your account ប៉ុណ្ណោះ</span>
-            </button>
-          </div>
-        </div>
-      )}
 
       {(error || statusError) && (
         <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -845,7 +793,7 @@ export function FacebookConnectPanel({
                           </span>
                           <button
                             type="button"
-                            onClick={() => void handleConnect('both')}
+                            onClick={() => void handleConnect()}
                             className="text-blue-600 hover:underline font-medium"
                           >
                             ជ្រើសរើស Page ក្នុង Facebook ម្ដងទៀត

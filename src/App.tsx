@@ -36,6 +36,7 @@ import { PageInteractionsModal } from './components/PageInteractionsModal';
 import { PageSummaryView } from './components/PageSummaryView';
 import { PagesView } from './components/PagesView';
 import { PrivacyPolicyView } from './components/PrivacyPolicyView';
+import { RateLimitView } from './components/RateLimitView';
 import { ReportFormModal } from './components/ReportFormModal';
 import { ProfileMenuButton } from './components/ProfileMenuButton';
 import { AccessExpiredScreen } from './components/AccessExpiredScreen';
@@ -75,6 +76,7 @@ import {
   type FacebookAuthStatus,
   type FacebookBusinessPortfolio,
   type ManagedFacebookPage,
+  type MetaRateLimitSnapshot,
 } from './lib/facebookApi';
 import {
   applySyncedInteractionsToFirestore,
@@ -88,6 +90,7 @@ import {
   deleteDailyReportsBatch,
   deleteMissedSlaAlert,
   deleteMissedSlaAlertsBatch,
+  deleteAllPagesAndData,
   deletePageAndReports,
   deletePageInteraction,
   deletePageInteractionsBatch,
@@ -127,6 +130,7 @@ type ActiveTab =
   | 'chatbots'
   | 'reports'
   | 'interactions'
+  | 'rate-limit'
   | 'pages'
   | 'privacy'
   | 'developer';
@@ -193,12 +197,13 @@ function saveDismissedAlertIds(uid: string, ids: Set<string>): void {
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => ReactNode }[] = [
   { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ', icon: Dashboard3D },
   { id: 'live-chat', label: 'Live Chat', icon: Chat3D },
-  { id: 'page-summary', label: 'សង្ខេបតាម Page នីមួយៗ', icon: Briefcase3D },
+  { id: 'page-summary', label: 'សង្ខេបតាម Page', icon: Briefcase3D },
   { id: 'auto-reports', label: 'របាយការណ៍ថ្ងៃថ្មី', icon: Zap3D },
   { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប', icon: Clock3D },
   { id: 'chatbots', label: 'Chat Bot', icon: Bot3D },
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: Reports3D },
   { id: 'interactions', label: 'កំណត់ត្រាមិន Reply', icon: Users3D },
+  { id: 'rate-limit', label: 'Rate Limit', icon: LivePulse3D },
   { id: 'pages', label: 'ការកំណត់', icon: Settings3D },
   { id: 'privacy', label: 'Privacy Policy', icon: Shield3D },
 ];
@@ -257,6 +262,9 @@ function WorkspaceShell() {
   });
   const [lastLiveSyncAt, setLastLiveSyncAt] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [liveRateLimit, setLiveRateLimit] = useState<MetaRateLimitSnapshot | null>(null);
+  const [currentSyncPageLabel, setCurrentSyncPageLabel] = useState<string | null>(null);
+  const [syncPhase, setSyncPhase] = useState<'initial-single' | 'live-all'>('initial-single');
   const [soundAlertEnabled, setSoundAlertEnabledState] = useState<boolean>(() =>
     isSoundAlertEnabled(),
   );
@@ -281,6 +289,9 @@ function WorkspaceShell() {
   const lastLiveSyncMsRef = useRef<number>(0);
   const liveTickInFlightRef = useRef<boolean>(false);
   const liveRecommendedIntervalMsRef = useRef<number>(LIVE_SYNC_INTERVAL_MS);
+  const initialAutoSyncCompleteRef = useRef<boolean>(false);
+  const initialAutoSyncInFlightRef = useRef<boolean>(false);
+  const pendingInitialPageIdsRef = useRef<Set<string>>(new Set());
   const knownInteractionIdsRef = useRef<Map<string, string>>(new Map());
   const interactionsBaselineReadyRef = useRef<boolean>(false);
 
@@ -332,6 +343,7 @@ function WorkspaceShell() {
     | { kind: 'report'; report: DailyReport }
     | { kind: 'reports-bulk'; reports: DailyReport[] }
     | { kind: 'page'; page: FacebookPage }
+    | { kind: 'pages-bulk'; pages: FacebookPage[] }
     | { kind: 'interaction'; interaction: PageInteraction }
     | { kind: 'interactions-bulk'; interactions: PageInteraction[]; label: string }
     | { kind: 'missed-alert'; alert: MissedSlaAlert }
@@ -742,10 +754,17 @@ function WorkspaceShell() {
       days: number,
       isAuto: boolean,
       isLiveTick = false,
-    ) => {
-      if (!uid || targetPages.length === 0) return;
+      options?: { sequentialSinglePage?: boolean },
+    ): Promise<{ stoppedEarlyForRateLimit: boolean }> => {
+      if (!uid || targetPages.length === 0) return { stoppedEarlyForRateLimit: false };
       const fbIds = targetPages.map((p) => p.fbPageId).filter(Boolean);
-      if (fbIds.length === 0) return;
+      if (fbIds.length === 0) return { stoppedEarlyForRateLimit: false };
+
+      let stoppedEarlyForRateLimit = false;
+      const useSinglePage =
+        Boolean(options?.sequentialSinglePage) ||
+        !isLiveTick ||
+        !initialAutoSyncCompleteRef.current;
 
       const task = syncQueueRef.current
         .catch(() => undefined)
@@ -776,7 +795,8 @@ function WorkspaceShell() {
           }
 
           try {
-            const CHUNK_SIZE = 3;
+            // Initial open / manual sync runs strictly 1 page at a time; live sync after initial completion runs normal batches of 3
+            const CHUNK_SIZE = useSinglePage ? 1 : 3;
             let totalResultCount = 0;
             let totalUpdatedCount = 0;
             let totalSavedInteractions = 0;
@@ -790,7 +810,31 @@ function WorkspaceShell() {
               const chunkFbIds = chunkPages.map((p) => p.fbPageId).filter(Boolean);
               if (chunkFbIds.length === 0) continue;
 
+              const activePage = chunkPages[0];
+              if (useSinglePage) {
+                setCurrentSyncPageLabel(
+                  targetPages.length > 1
+                    ? `${i + 1}/${targetPages.length} (${activePage.name})`
+                    : activePage.name,
+                );
+                if (!isLiveTick && targetPages.length > 1) {
+                  setSyncMessage(
+                    `កំពុង Auto-Sync ម្ដង 1 Page: ${i + 1}/${targetPages.length} (${activePage.name})`,
+                  );
+                }
+              } else {
+                const endIdx = Math.min(i + chunkPages.length, targetPages.length);
+                setCurrentSyncPageLabel(
+                  targetPages.length > 1
+                    ? `Live Sync ${i + 1}–${endIdx}/${targetPages.length} Page`
+                    : activePage.name,
+                );
+              }
+
               const resp = await syncFacebookPages(chunkFbIds, dates, !isLiveTick, isLiveTick);
+              if (resp.rateLimitSnapshot) {
+                setLiveRateLimit(resp.rateLimitSnapshot);
+              }
               latestSyncedAt = resp.syncedAt || latestSyncedAt;
               totalResultCount += resp.results.length;
               if (resp.errors.length > 0) {
@@ -892,6 +936,29 @@ function WorkspaceShell() {
                     : { knownInteractionCounts },
                 );
               }
+
+              const currentUsagePct = Math.max(
+                typeof resp.usagePct === 'number' ? resp.usagePct : 0,
+                resp.rateLimitSnapshot?.maxUsagePct ?? 0,
+              );
+              if (isAuto && (resp.rateLimited || currentUsagePct >= 85)) {
+                stoppedEarlyForRateLimit = true;
+                break;
+              }
+
+              if (useSinglePage) {
+                for (const p of chunkPages) {
+                  pendingInitialPageIdsRef.current.delete(p.id);
+                }
+              }
+
+              if (useSinglePage && i + CHUNK_SIZE < targetPages.length) {
+                const pauseMs =
+                  currentUsagePct >= 60 ? 6000 : currentUsagePct >= 40 ? 3000 : 1200;
+                await new Promise<void>((resolve) => {
+                  window.setTimeout(resolve, pauseMs);
+                });
+              }
             }
 
             const nowMs = Date.now();
@@ -916,6 +983,10 @@ function WorkspaceShell() {
                 setSyncMessage(
                   `មិនទាន់អាចទាញទិន្នន័យ Chat (pages_messaging) បានទេ${firstChatError ? ` [${firstChatError}]` : ''} — សូមចុច «ផ្ដាច់ Facebook» រួចភ្ជាប់ម្ដងទៀត ដើម្បីផ្ដល់សិទ្ធិ pages_messaging។`,
                 );
+              } else if (stoppedEarlyForRateLimit) {
+                setSyncMessage(
+                  `បានផ្អាក Auto-Sync បណ្ដោះអាសន្នដើម្បីការពារ Meta Rate Limit (បានទាញ ${totalResultCount} ថ្ងៃ · របាយការណ៍ថ្មី ${totalUpdatedCount})`,
+                );
               } else {
                 setSyncMessage(
                   `បានទាញទិន្នន័យ Chat ពី Facebook ជោគជ័យ (${totalResultCount} ថ្ងៃ · របាយការណ៍ថ្មី ${totalUpdatedCount} · អតិថិជនថ្មី ${totalSavedInteractions})`,
@@ -931,6 +1002,7 @@ function WorkspaceShell() {
               console.error('Auto-sync failed:', err);
             }
           } finally {
+            setCurrentSyncPageLabel(null);
             if (isLiveTick) {
               setLiveSyncing(false);
             } else {
@@ -941,6 +1013,7 @@ function WorkspaceShell() {
 
       syncQueueRef.current = task;
       await task;
+      return { stoppedEarlyForRateLimit };
     },
     [uid],
   );
@@ -1074,6 +1147,8 @@ function WorkspaceShell() {
     }
 
     const runInitialCheck = () => {
+      if (initialAutoSyncInFlightRef.current) return;
+
       const today = getTodayDateString();
       const nowMs = Date.now();
       const missingInteractionsPages: FacebookPage[] = [];
@@ -1098,11 +1173,69 @@ function WorkspaceShell() {
         }
       }
 
+      if (missingInteractionsPages.length === 0 && dailyRefreshPages.length === 0) {
+        if (!initialAutoSyncCompleteRef.current && pendingInitialPageIdsRef.current.size === 0) {
+          initialAutoSyncCompleteRef.current = true;
+          setSyncPhase('live-all');
+        }
+        return;
+      }
+
+      const markCompleteIfReady = () => {
+        if (pendingInitialPageIdsRef.current.size === 0) {
+          initialAutoSyncCompleteRef.current = true;
+          setSyncPhase('live-all');
+        }
+      };
+
+      if (!initialAutoSyncCompleteRef.current) {
+        for (const p of missingInteractionsPages) {
+          pendingInitialPageIdsRef.current.add(p.id);
+          maxSyncedWindowRef.current.set(p.id, { days: 1, syncedAtMs: nowMs });
+        }
+        for (const p of dailyRefreshPages) {
+          pendingInitialPageIdsRef.current.add(p.id);
+          const prev = maxSyncedWindowRef.current.get(p.id);
+          maxSyncedWindowRef.current.set(p.id, {
+            days: Math.max(1, prev?.days ?? 1),
+            syncedAtMs: nowMs,
+          });
+        }
+
+        initialAutoSyncInFlightRef.current = true;
+        void (async () => {
+          try {
+            let stoppedEarly = false;
+            if (missingInteractionsPages.length > 0) {
+              const res = await runSyncForPages(missingInteractionsPages, 1, true, false, {
+                sequentialSinglePage: true,
+              });
+              stoppedEarly = res.stoppedEarlyForRateLimit;
+            }
+            if (!stoppedEarly && dailyRefreshPages.length > 0) {
+              const res = await runSyncForPages(dailyRefreshPages, 1, true, true, {
+                sequentialSinglePage: true,
+              });
+              stoppedEarly = res.stoppedEarlyForRateLimit;
+            }
+            if (!stoppedEarly) {
+              pendingInitialPageIdsRef.current.clear();
+              markCompleteIfReady();
+            }
+          } finally {
+            initialAutoSyncInFlightRef.current = false;
+          }
+        })();
+        return;
+      }
+
       if (missingInteractionsPages.length > 0) {
         for (const p of missingInteractionsPages) {
           maxSyncedWindowRef.current.set(p.id, { days: 1, syncedAtMs: nowMs });
         }
-        void runSyncForPages(missingInteractionsPages, 1, true, false);
+        void runSyncForPages(missingInteractionsPages, 1, true, false, {
+          sequentialSinglePage: true,
+        });
       }
 
       if (dailyRefreshPages.length > 0) {
@@ -1146,7 +1279,7 @@ function WorkspaceShell() {
         scheduleNextTick(targetInterval);
         return;
       }
-      if (liveTickInFlightRef.current) {
+      if (liveTickInFlightRef.current || initialAutoSyncInFlightRef.current) {
         scheduleNextTick(targetInterval);
         return;
       }
@@ -1165,7 +1298,27 @@ function WorkspaceShell() {
       liveTickInFlightRef.current = true;
       const startedAt = Date.now();
       try {
-        await runSyncForPages(activeAuto, 1, true, true);
+        if (!initialAutoSyncCompleteRef.current) {
+          // Still draining pending initial pages after a rate-limit pause: sync strictly 1 page at a time
+          const pendingNext = activeAuto.find((p) => pendingInitialPageIdsRef.current.has(p.id));
+          if (pendingNext) {
+            const res = await runSyncForPages([pendingNext], 1, true, true, {
+              sequentialSinglePage: true,
+            });
+            if (!res.stoppedEarlyForRateLimit && pendingInitialPageIdsRef.current.size === 0) {
+              initialAutoSyncCompleteRef.current = true;
+              setSyncPhase('live-all');
+            }
+          } else {
+            pendingInitialPageIdsRef.current.clear();
+            initialAutoSyncCompleteRef.current = true;
+            setSyncPhase('live-all');
+            await runSyncForPages(activeAuto, 1, true, true);
+          }
+        } else {
+          // All pages finished initial Auto-Sync: switch back to syncing all active Pages normally for fast real-time updates
+          await runSyncForPages(activeAuto, 1, true, true);
+        }
       } finally {
         liveTickInFlightRef.current = false;
         const elapsed = Date.now() - startedAt;
@@ -1356,6 +1509,11 @@ function WorkspaceShell() {
         await deleteMissedSlaAlertsBatch(deleteTarget.alerts.map((a) => a.id));
       } else if (deleteTarget.kind === 'chat-bot') {
         await deleteChatBot(deleteTarget.bot.id);
+      } else if (deleteTarget.kind === 'pages-bulk') {
+        await deleteAllPagesAndData(
+          uid,
+          deleteTarget.pages.map((p) => p.id),
+        );
       } else {
         await deletePageAndReports(uid, deleteTarget.page.id);
       }
@@ -1380,6 +1538,12 @@ function WorkspaceShell() {
     setFbAccount(null);
     setFbBusinesses([]);
     setManagedFacebookPages([]);
+    setLiveRateLimit(null);
+    setCurrentSyncPageLabel(null);
+    initialAutoSyncCompleteRef.current = false;
+    initialAutoSyncInFlightRef.current = false;
+    pendingInitialPageIdsRef.current.clear();
+    setSyncPhase('initial-single');
     setSyncMessage(null);
     await refreshFacebookStatus();
   };
@@ -2025,6 +2189,21 @@ function WorkspaceShell() {
             />
           )}
 
+          {activeTab === 'rate-limit' && (
+            <RateLimitView
+              pages={pages}
+              fbConnected={Boolean(fbStatus?.connected)}
+              liveSyncEnabled={liveSyncEnabled}
+              syncing={syncing}
+              liveSyncing={liveSyncing}
+              currentSyncPageLabel={currentSyncPageLabel}
+              syncPhase={syncPhase}
+              snapshot={liveRateLimit}
+              onSnapshotChange={setLiveRateLimit}
+              onNavigateSettings={() => setActiveTab('pages')}
+            />
+          )}
+
           {activeTab === 'pages' && (
             <PagesView
               pages={pages}
@@ -2061,6 +2240,9 @@ function WorkspaceShell() {
               onEditPage={(page) => setPageModalState({ isOpen: true, editingPage: page })}
               onToggleActive={(page) => togglePageActive(page.id, !page.isActive)}
               onRequestDeletePage={(page) => setDeleteTarget({ kind: 'page', page })}
+              onRequestDeleteAllPages={(targetPages) =>
+                setDeleteTarget({ kind: 'pages-bulk', pages: targetPages })
+              }
               onOpenLogReport={handleOpenLogReport}
               onInspectPageInteractions={(page) => setInspectInteractionsModal({ page })}
             />
@@ -2151,7 +2333,9 @@ function WorkspaceShell() {
         title={
           deleteTarget?.kind === 'page'
             ? `លុប Page «${deleteTarget.page.name}»?`
-            : deleteTarget?.kind === 'reports-bulk'
+            : deleteTarget?.kind === 'pages-bulk'
+              ? `លុប Page Facebook ទាំងអស់ (${deleteTarget.pages.length})?`
+              : deleteTarget?.kind === 'reports-bulk'
               ? `លុបរបាយការណ៍ប្រចាំថ្ងៃទាំងអស់ (${deleteTarget.reports.length})?`
               : deleteTarget?.kind === 'interaction'
                 ? `លុបសកម្មភាពរបស់ «${deleteTarget.interaction.actorName}»?`
@@ -2168,7 +2352,9 @@ function WorkspaceShell() {
         description={
           deleteTarget?.kind === 'page'
             ? 'ការលុប Page នេះនឹងលុបរបាយការណ៍ប្រចាំថ្ងៃ និងសកម្មភាពទាំងអស់ដែលពាក់ព័ន្ធជាមួយវា។ សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។'
-            : deleteTarget?.kind === 'reports-bulk'
+            : deleteTarget?.kind === 'pages-bulk'
+              ? `តើអ្នកប្រាកដជាចង់លុប Page Facebook ទាំងអស់ចំនួន ${deleteTarget.pages.length} រួមទាំងរបាយការណ៍ប្រចាំថ្ងៃ សកម្មភាព Chat និងអាល់ប៊ុមមិន Reply ទាំងអស់ដែលពាក់ព័ន្ធមែនទេ? វានឹងលុបតែក្នុង PagePulse ប៉ុណ្ណោះ (មិនប៉ះពាល់ដល់ Page លើ Facebook ផ្ទាល់ទេ)។ សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។`
+              : deleteTarget?.kind === 'reports-bulk'
               ? `តើអ្នកប្រាកដជាចង់លុបរបាយការណ៍ប្រចាំថ្ងៃចំនួន ${deleteTarget.reports.length} កំណត់ត្រាដែលកំពុងបង្ហាញមែនទេ?`
               : deleteTarget?.kind === 'interaction'
                 ? `តើអ្នកប្រាកដជាចង់លុបសកម្មភាព Chat របស់ «${deleteTarget.interaction.actorName}» ថ្ងៃ ${deleteTarget.interaction.date} មែនទេ?`

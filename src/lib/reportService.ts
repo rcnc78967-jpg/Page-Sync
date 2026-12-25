@@ -612,6 +612,45 @@ export async function deletePageAndReports(uid: string, pageId: string): Promise
   }
 }
 
+export async function deleteAllPagesAndData(uid: string, pageIds: string[]): Promise<void> {
+  const BATCH_LIMIT = 400;
+
+  const drainCollection = async (collectionName: string) => {
+    while (true) {
+      const snap = await getDocs(
+        query(
+          collection(db, collectionName),
+          where('ownerId', '==', uid),
+          limit(BATCH_LIMIT),
+        ),
+      );
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      snap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+      await batch.commit();
+      if (snap.size < BATCH_LIMIT) break;
+    }
+  };
+
+  try {
+    await drainCollection(REPORTS_COLLECTION);
+    await drainCollection(INTERACTIONS_COLLECTION);
+    await drainCollection(MISSED_SLA_COLLECTION);
+
+    if (pageIds.length > 0) {
+      for (let i = 0; i < pageIds.length; i += BATCH_LIMIT) {
+        const chunk = pageIds.slice(i, i + BATCH_LIMIT);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => batch.delete(doc(db, PAGES_COLLECTION, id)));
+        await batch.commit();
+      }
+    }
+    await drainCollection(PAGES_COLLECTION);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, PAGES_COLLECTION);
+  }
+}
+
 export function buildReportId(pageId: string, date: string): string {
   return `${pageId}_${date}`;
 }
