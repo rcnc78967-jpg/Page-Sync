@@ -111,8 +111,14 @@ import {
   type MissedSlaAlertCandidate,
 } from './lib/reportService';
 import { evaluateResponse } from './lib/responseTime';
+import {
+  createEmptySyncSourceStats,
+  loadSyncSourceStats,
+  saveSyncSourceStats,
+} from './lib/syncStats';
 import { clearVoiceCache } from './lib/voiceCache';
 import type {
+  ActiveSyncProgress,
   ChatBot,
   DailyReport,
   DailyReportInput,
@@ -120,6 +126,7 @@ import type {
   FacebookPageInput,
   MissedSlaAlert,
   PageInteraction,
+  SyncSourceStats,
 } from './types/report';
 
 type ActiveTab =
@@ -278,6 +285,10 @@ function WorkspaceShell() {
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [liveRateLimit, setLiveRateLimit] = useState<MetaRateLimitSnapshot | null>(null);
   const [currentSyncPageLabel, setCurrentSyncPageLabel] = useState<string | null>(null);
+  const [activeSyncProgress, setActiveSyncProgress] = useState<ActiveSyncProgress | null>(null);
+  const [syncSourceStats, setSyncSourceStats] = useState<SyncSourceStats>(() =>
+    createEmptySyncSourceStats(),
+  );
   const [syncPhase, setSyncPhase] = useState<'initial-single' | 'live-all'>('initial-single');
   const [soundAlertEnabled, setSoundAlertEnabledState] = useState<boolean>(() =>
     isSoundAlertEnabled(),
@@ -317,6 +328,29 @@ function WorkspaceShell() {
   useEffect(() => {
     soundAlertEnabledRef.current = soundAlertEnabled;
   }, [soundAlertEnabled]);
+
+  useEffect(() => {
+    setSyncSourceStats(loadSyncSourceStats(uid ?? ''));
+  }, [uid]);
+
+  const updateSyncSourceStats = useCallback(
+    (updater: (prev: SyncSourceStats) => SyncSourceStats) => {
+      setSyncSourceStats((prev) => {
+        const today = getTodayDateString();
+        const base = prev.date === today ? prev : createEmptySyncSourceStats(today);
+        const next = updater(base);
+        saveSyncSourceStats(uid ?? '', next);
+        return next;
+      });
+    },
+    [uid],
+  );
+
+  const handleResetSyncStats = useCallback(() => {
+    const empty = createEmptySyncSourceStats(getTodayDateString());
+    saveSyncSourceStats(uid ?? '', empty);
+    setSyncSourceStats(empty);
+  }, [uid]);
 
   useEffect(() => {
     webhookActiveRef.current = Boolean(fbStatus?.webhookActive);
@@ -859,6 +893,15 @@ function WorkspaceShell() {
               if (chunkFbIds.length === 0) continue;
 
               const activePage = chunkPages[0];
+              const activeMode: 'liveNameEnrich' | 'manualSync' =
+                isLiveTick && isAuto ? 'liveNameEnrich' : 'manualSync';
+              setActiveSyncProgress({
+                mode: activeMode,
+                completed: i,
+                total: targetPages.length,
+                pageName: activePage.name,
+                days,
+              });
               if (useSinglePage) {
                 setCurrentSyncPageLabel(
                   targetPages.length > 1
@@ -983,6 +1026,24 @@ function WorkspaceShell() {
                       }
                     : { knownInteractionCounts },
                 );
+
+                const chunkNowIso = new Date().toISOString();
+                if (activeMode === 'liveNameEnrich') {
+                  updateSyncSourceStats((prev) => ({
+                    ...prev,
+                    liveNameEnrichPulls: prev.liveNameEnrichPulls + chunkPages.length,
+                    liveNameEnrichRecords: prev.liveNameEnrichRecords + chunkSavedInteractions,
+                    lastLiveEnrichAt: chunkNowIso,
+                  }));
+                } else {
+                  updateSyncSourceStats((prev) => ({
+                    ...prev,
+                    manualSyncPulls: prev.manualSyncPulls + chunkPages.length,
+                    manualSyncRecords: prev.manualSyncRecords + chunkSavedInteractions,
+                    lastManualSyncAt: chunkNowIso,
+                    lastManualDays: days,
+                  }));
+                }
               }
 
               const currentUsagePct = Math.max(
@@ -1051,6 +1112,7 @@ function WorkspaceShell() {
             }
           } finally {
             setCurrentSyncPageLabel(null);
+            setActiveSyncProgress(null);
             if (isLiveTick) {
               setLiveSyncing(false);
             } else {
@@ -1063,7 +1125,7 @@ function WorkspaceShell() {
       await task;
       return { stoppedEarlyForRateLimit };
     },
-    [uid],
+    [uid, updateSyncSourceStats],
   );
 
   const expandLoadedRange = useCallback((days: number) => {
@@ -1290,6 +1352,11 @@ function WorkspaceShell() {
         const nowIso = new Date().toISOString();
         lastLiveSyncMsRef.current = Date.now();
         setLastLiveSyncAt(nowIso);
+        updateSyncSourceStats((prev) => ({
+          ...prev,
+          webhookEvents: prev.webhookEvents + 1,
+          lastWebhookAt: nowIso,
+        }));
         webhookActiveRef.current = true;
         liveRecommendedIntervalMsRef.current = Math.max(
           liveRecommendedIntervalMsRef.current,
@@ -2398,6 +2465,11 @@ function WorkspaceShell() {
               }
               onInspectConversation={setConversationDetailItem}
               onPreviewMedia={setMediaPreview}
+              syncSourceStats={syncSourceStats}
+              activeSyncProgress={activeSyncProgress}
+              webhookActive={Boolean(fbStatus?.webhookActive)}
+              syncPhase={syncPhase}
+              onResetSyncStats={handleResetSyncStats}
             />
           )}
 

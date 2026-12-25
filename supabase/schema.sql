@@ -238,11 +238,10 @@ create trigger trg_app_config_updated_at before update on public.app_config
 create or replace function public.enforce_user_license_update_guard()
 returns trigger
 language plpgsql
-security definer
 set search_path = public, auth
 as $$
 begin
-  -- Service role / backend admin bypasses JWT checks
+  -- Service role / SQL editor admin bypasses JWT checks
   if current_user in ('postgres', 'service_role') then
     return new;
   end if;
@@ -477,3 +476,29 @@ begin
     end;
   end loop;
 end $$;
+
+-- ----------------------------------------------------------------------------
+-- 6. Explicit Table & Function Grants (Required for PostgREST / Supabase API)
+-- ----------------------------------------------------------------------------
+
+grant usage on schema public to authenticated, service_role;
+
+grant execute on function public.is_verified_user() to authenticated, service_role;
+grant execute on function public.is_master_developer() to authenticated, service_role;
+
+revoke all on table public.pages from anon;
+revoke all on table public.daily_reports from anon;
+revoke all on table public.page_interactions from anon;
+revoke all on table public.missed_sla_alerts from anon;
+revoke all on table public.chat_bots from anon;
+revoke all on table public.user_licenses from anon;
+revoke all on table public.app_config from anon;
+
+grant select, insert, update, delete on table public.pages to authenticated, service_role;
+grant select, insert, update, delete on table public.daily_reports to authenticated, service_role;
+grant select, insert, update, delete on table public.page_interactions to authenticated, service_role;
+grant select, insert, update, delete on table public.missed_sla_alerts to authenticated, service_role;
+grant select, insert, update, delete on table public.chat_bots to authenticated, service_role;
+grant select, insert, update, delete on table public.user_licenses to authenticated, service_role;
+grant select, insert, update, delete on table public.app_config to authenticated, service_role;
+

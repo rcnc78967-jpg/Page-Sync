@@ -16,12 +16,14 @@ import {
   type MediaPreviewRequest,
 } from './InteractionContentCell';
 import { ResponseSpeedCell } from './ResponseSpeedCell';
+import { SyncSourceChartPanel } from './SyncSourceChartPanel';
 import { exportInteractionsToCsv } from '../lib/csvExport';
 import {
   formatDisplayDate,
   formatNumber,
   getDateRangeBounds,
   getDaysCountForRange,
+  getTodayDateString,
   type DateRangeKey,
 } from '../lib/dateUtils';
 import {
@@ -31,7 +33,12 @@ import {
   formatExactDateTime,
   summarizeResponders,
 } from '../lib/responseTime';
-import type { FacebookPage, PageInteraction } from '../types/report';
+import type {
+  ActiveSyncProgress,
+  FacebookPage,
+  PageInteraction,
+  SyncSourceStats,
+} from '../types/report';
 
 interface AutoResponderReportViewProps {
   pages: FacebookPage[];
@@ -51,6 +58,11 @@ interface AutoResponderReportViewProps {
   onRequestDeleteAllInteractions: (items: PageInteraction[], label: string) => void;
   onInspectConversation: (interaction: PageInteraction) => void;
   onPreviewMedia: (media: MediaPreviewRequest) => void;
+  syncSourceStats: SyncSourceStats;
+  activeSyncProgress: ActiveSyncProgress | null;
+  webhookActive: boolean;
+  syncPhase: 'initial-single' | 'live-all';
+  onResetSyncStats: () => void;
 }
 
 const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
@@ -98,6 +110,11 @@ export function AutoResponderReportView({
   onRequestDeleteAllInteractions,
   onInspectConversation,
   onPreviewMedia,
+  syncSourceStats,
+  activeSyncProgress,
+  webhookActive,
+  syncPhase,
+  onResetSyncStats,
 }: AutoResponderReportViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>('all');
   const [dateRange, setDateRange] = useState<DateRangeKey>('1d');
@@ -118,6 +135,17 @@ export function AutoResponderReportView({
   );
   const syncDays = getDaysCountForRange(dateRange);
   const activeRangeLabel = RANGE_OPTIONS.find((r) => r.key === dateRange)?.label ?? '';
+
+  const baselineWebhookRowsToday = useMemo(() => {
+    const today = getTodayDateString();
+    let count = 0;
+    for (const item of interactions) {
+      if (item.date === today && item.externalId.startsWith('chat_psid_')) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [interactions]);
 
   const handleSelectDateRange = (nextRange: DateRangeKey) => {
     setDateRange(nextRange);
@@ -393,6 +421,17 @@ export function AutoResponderReportView({
           {syncMessage}
         </div>
       )}
+
+      {/* Sync Source Percentage Breakdown Chart */}
+      <SyncSourceChartPanel
+        stats={syncSourceStats}
+        baselineWebhookRowsToday={baselineWebhookRowsToday}
+        activeSyncProgress={activeSyncProgress}
+        webhookActive={webhookActive}
+        liveSyncEnabled={liveSyncEnabled}
+        syncPhase={syncPhase}
+        onResetStats={onResetSyncStats}
+      />
 
       {/* Automatic Chatter & Responder Tracking Report */}
       <div className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl overflow-hidden">

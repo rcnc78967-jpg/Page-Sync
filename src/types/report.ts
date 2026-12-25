@@ -208,3 +208,25 @@ export interface ChatBotInput {
   isActive: boolean;
 }
 
+export type SyncModeKey = 'webhook' | 'liveNameEnrich' | 'manualSync';
+
+export interface SyncSourceStats {
+  date: string; // YYYY-MM-DD
+  webhookEvents: number;
+  liveNameEnrichPulls: number;
+  liveNameEnrichRecords: number;
+  manualSyncPulls: number;
+  manualSyncRecords: number;
+  lastWebhookAt: string | null;
+  lastLiveEnrichAt: string | null;
+  lastManualSyncAt: string | null;
+  lastManualDays: number;
+}
+
+export interface ActiveSyncProgress {
+  mode: 'liveNameEnrich' | 'manualSync';
+  completed: number;
+  total: number;
+  pageName: string;
+  days: number;
+}
