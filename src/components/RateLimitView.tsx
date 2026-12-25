@@ -679,7 +679,7 @@ export function RateLimitView({
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200/80">
                   <Shield3D className="w-3.5 h-3.5" />
                   {syncPhase === 'live-all'
-                    ? `Live Reconcile: គ្រប់ Page ${liveSyncEnabled ? '(បើក)' : '(បិទ)'}`
+                    ? `Live: ទាញតែ Page ខ្វះឈ្មោះ ${liveSyncEnabled ? '(បើក)' : '(បិទ)'}`
                     : `Auto-Sync ដំបូង: ម្ដង 1 Page ${liveSyncEnabled ? '(បើក)' : '(បិទ)'}`}
                 </span>
 

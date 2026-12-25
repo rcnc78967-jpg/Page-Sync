@@ -139,8 +139,20 @@ type ActiveTab =
 const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
 const LIVE_SYNC_INTERVAL_MS = 60000;
 const WEBHOOK_RECONCILE_INTERVAL_MS = 180000;
+const NAME_ENRICH_RETRY_COOLDOWN_MS = 3 * 60 * 1000;
 const LIVE_SYNC_STORAGE_KEY = 'pagepulse_live_sync_enabled';
 const NEW_CHAT_ALERT_WINDOW_MS = 15 * 60 * 1000;
+
+function isPlaceholderActorName(name?: string): boolean {
+  const trimmed = (name || '').trim();
+  return (
+    !trimmed ||
+    trimmed === 'អតិថិជន Messenger' ||
+    trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
+    trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
+    trimmed === 'អតិថិជនថ្មី'
+  );
+}
 
 function getDeletedInteractionsStorageKey(uid: string): string {
   return `pagepulse_deleted_interactions_${uid}`;
@@ -295,6 +307,8 @@ function WorkspaceShell() {
   const initialAutoSyncCompleteRef = useRef<boolean>(false);
   const initialAutoSyncInFlightRef = useRef<boolean>(false);
   const pendingInitialPageIdsRef = useRef<Set<string>>(new Set());
+  const nameEnrichAttemptedAtRef = useRef<Map<string, number>>(new Map());
+  const fallbackCursorRef = useRef<number>(0);
   const knownInteractionIdsRef = useRef<Map<string, string>>(new Map());
   const interactionsBaselineReadyRef = useRef<boolean>(false);
   const soundAlertEnabledRef = useRef<boolean>(soundAlertEnabled);
@@ -1252,6 +1266,10 @@ function WorkspaceShell() {
           [syncedItem],
           deletedInteractionIdsRef.current,
         );
+        // If this Webhook chat still needs a real Facebook name, clear cooldown so the next tick resolves it promptly
+        if (isPlaceholderActorName(resolvedActorName)) {
+          nameEnrichAttemptedAtRef.current.delete(targetPage.id);
+        }
         const nowIso = new Date().toISOString();
         lastLiveSyncMsRef.current = Date.now();
         setLastLiveSyncAt(nowIso);
@@ -1524,11 +1542,37 @@ function WorkspaceShell() {
             pendingInitialPageIdsRef.current.clear();
             initialAutoSyncCompleteRef.current = true;
             setSyncPhase('live-all');
-            await runSyncForPages(activeAuto, 1, true, true);
           }
         } else {
-          // All pages finished initial Auto-Sync: switch back to syncing all active Pages normally for fast real-time updates
-          await runSyncForPages(activeAuto, 1, true, true);
+          // Smart low-quota Live Auto-Sync: only enrich Pages that still have placeholder customer names ("អតិថិជន Messenger")
+          const nowMs = Date.now();
+          const pagesNeedingRealNames = activeAuto.filter((p) => {
+            const lastAttemptMs = nameEnrichAttemptedAtRef.current.get(p.id) ?? 0;
+            if (nowMs - lastAttemptMs < NAME_ENRICH_RETRY_COOLDOWN_MS) return false;
+            return interactionsRef.current.some(
+              (i) =>
+                i.pageId === p.id &&
+                i.interactionType === 'chat' &&
+                isPlaceholderActorName(i.actorName),
+            );
+          });
+
+          if (pagesNeedingRealNames.length > 0) {
+            for (const p of pagesNeedingRealNames) {
+              nameEnrichAttemptedAtRef.current.set(p.id, nowMs);
+            }
+            await runSyncForPages(pagesNeedingRealNames, 1, true, true, {
+              sequentialSinglePage: true,
+            });
+          } else if (!webhookActiveRef.current) {
+            // When Webhook hasn't fired yet, do only a gentle 1-page round-robin safety check instead of blasting all Pages
+            const cursor = fallbackCursorRef.current % activeAuto.length;
+            fallbackCursorRef.current = (cursor + 1) % activeAuto.length;
+            await runSyncForPages([activeAuto[cursor]], 1, true, true, {
+              sequentialSinglePage: true,
+            });
+          }
+          // If Webhook IS active and every customer already has a real name: 0 Meta API calls!
         }
       } finally {
         liveTickInFlightRef.current = false;
