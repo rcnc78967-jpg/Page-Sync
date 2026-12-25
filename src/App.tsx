@@ -297,6 +297,12 @@ function WorkspaceShell() {
   const pendingInitialPageIdsRef = useRef<Set<string>>(new Set());
   const knownInteractionIdsRef = useRef<Map<string, string>>(new Map());
   const interactionsBaselineReadyRef = useRef<boolean>(false);
+  const soundAlertEnabledRef = useRef<boolean>(soundAlertEnabled);
+  const lastSoundAlertByKeyRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    soundAlertEnabledRef.current = soundAlertEnabled;
+  }, [soundAlertEnabled]);
 
   useEffect(() => {
     webhookActiveRef.current = Boolean(fbStatus?.webhookActive);
@@ -482,6 +488,7 @@ function WorkspaceShell() {
       missedAlertSigRef.current.clear();
       maxSyncedWindowRef.current.clear();
       knownInteractionIdsRef.current.clear();
+      lastSoundAlertByKeyRef.current.clear();
       interactionsBaselineReadyRef.current = false;
       setNewChatAlertBanner(null);
       return;
@@ -490,6 +497,7 @@ function WorkspaceShell() {
     deletedInteractionIdsRef.current = loadDeletedInteractionIds(uid);
     dismissedMissedAlertIdsRef.current = loadDismissedAlertIds(uid);
     knownInteractionIdsRef.current.clear();
+    lastSoundAlertByKeyRef.current.clear();
     interactionsBaselineReadyRef.current = false;
 
     const unsubPages = subscribePages(
@@ -564,17 +572,17 @@ function WorkspaceShell() {
     };
   }, [authReady, uid, hasWorkspaceAccess, loadedRangeDays]);
 
-  // Instant voice/chime notification when a genuinely new first incoming Chat arrives
+  // Instant voice/chime notification strictly when an incoming customer Chat arrives (first or follow-up)
   useEffect(() => {
     if (!uid || !interactionsLoaded) return;
+
+    const buildSig = (item: PageInteraction): string =>
+      `${item.occurredAt || item.date}|${item.latestSenderRole || ''}|${(item.message || '').slice(0, 60)}`;
 
     const prevMap = knownInteractionIdsRef.current;
     if (!interactionsBaselineReadyRef.current) {
       for (const item of interactions) {
-        prevMap.set(
-          item.id,
-          `${item.occurredAt || item.date}|${Boolean(item.responderName || item.replyToName)}`,
-        );
+        prevMap.set(item.id, buildSig(item));
       }
       interactionsBaselineReadyRef.current = true;
       return;
@@ -584,27 +592,37 @@ function WorkspaceShell() {
     const todayStr = getTodayDateString();
     let newestIncomingChat: PageInteraction | null = null;
 
+    // Prune stale dedup entries so the map stays tiny
+    for (const [k, ts] of lastSoundAlertByKeyRef.current.entries()) {
+      if (nowMs - ts > 60_000) {
+        lastSoundAlertByKeyRef.current.delete(k);
+      }
+    }
+
     for (const item of interactions) {
-      const stateSig = `${item.occurredAt || item.date}|${Boolean(item.responderName || item.replyToName)}`;
+      const stateSig = buildSig(item);
       const prevSig = prevMap.get(item.id);
       prevMap.set(item.id, stateSig);
 
-      const isBrandNew = prevSig === undefined;
-      const isReopenedByCustomer =
-        prevSig !== undefined &&
-        prevSig.endsWith('|true') &&
-        stateSig.endsWith('|false') &&
-        prevSig !== stateSig;
+      if (prevSig === stateSig) continue;
 
-      if (!isBrandNew && !isReopenedByCustomer) continue;
-
-      const isIncomingFirstChat =
+      const isCustomerMessage =
         item.interactionType === 'chat' &&
-        !item.responderName &&
-        !item.replyToName &&
-        item.latestSenderRole !== 'responder';
+        (item.latestSenderRole === 'customer' ||
+          (!item.latestSenderRole && !item.responderName && !item.replyToName));
 
-      if (!isIncomingFirstChat) continue;
+      if (!isCustomerMessage) continue;
+
+      // Ignore metadata-only updates where only the customer name or avatar changed without a new message
+      if (prevSig !== undefined) {
+        const [prevTime = '', prevRole = '', prevMsg = ''] = prevSig.split('|');
+        const nextTime = item.occurredAt || item.date;
+        const nextRole = item.latestSenderRole || '';
+        const nextMsg = (item.message || '').slice(0, 60);
+        const messageChanged = nextTime !== prevTime || nextMsg !== prevMsg;
+        const flippedToCustomer = prevRole === 'responder' && nextRole === 'customer';
+        if (!messageChanged && !flippedToCustomer) continue;
+      }
 
       const occurredMs = item.occurredAt ? Date.parse(item.occurredAt) : Number.NaN;
       const isFresh = Number.isNaN(occurredMs)
@@ -636,7 +654,10 @@ function WorkspaceShell() {
         pageName: displayPage,
       });
 
-      if (soundAlertEnabled) {
+      const dedupKey = `${newestIncomingChat.pageId}_${newestIncomingChat.externalId}_${newestIncomingChat.occurredAt || newestIncomingChat.date}`;
+      const lastPlayedAt = lastSoundAlertByKeyRef.current.get(dedupKey) ?? 0;
+      if (soundAlertEnabled && nowMs - lastPlayedAt >= 10_000) {
+        lastSoundAlertByKeyRef.current.set(dedupKey, nowMs);
         void playNewChatVoiceAlert({
           actorName,
           pageName: displayPage,
@@ -1206,6 +1227,22 @@ function WorkspaceShell() {
             ? existing?.latestSenderName || existing?.responderName || 'Page'
             : resolvedActorName,
       };
+
+      // Ring voice/chime alert IMMEDIATELY on incoming customer Webhook message (before waiting for Firestore round-trip)
+      if (!isReply && !existingIsNewerReply) {
+        const nowMs = Date.now();
+        const dedupKey = `${targetPage.id}_${syncedItem.externalId}_${occurredAt}`;
+        const lastPlayedAt = lastSoundAlertByKeyRef.current.get(dedupKey) ?? 0;
+        if (nowMs - lastPlayedAt >= 10_000) {
+          lastSoundAlertByKeyRef.current.set(dedupKey, nowMs);
+          if (soundAlertEnabledRef.current) {
+            void playNewChatVoiceAlert({
+              actorName: resolvedActorName,
+              pageName: targetPage.name,
+            });
+          }
+        }
+      }
 
       try {
         await applySyncedInteractionsToFirestore(
@@ -1909,6 +1946,7 @@ function WorkspaceShell() {
       autoSyncedKeysRef.current.clear();
       maxSyncedWindowRef.current.clear();
       knownInteractionIdsRef.current.clear();
+      lastSoundAlertByKeyRef.current.clear();
       interactionsBaselineReadyRef.current = false;
 
       setReports([]);
