@@ -370,15 +370,9 @@ export function createApiApp() {
         appId,
         appSecret,
       );
-      // Preloading pages here is best-effort because /api/facebook/pages refreshes them immediately after login.
-      // Doing this non-fatally prevents transient Meta rate limits or Business Portfolio timeouts from blocking OAuth.
-      let managedPages: Awaited<ReturnType<typeof fetchManagedPages>> = [];
-      try {
-        managedPages = await fetchManagedPages(longLivedToken);
-      } catch (pagesErr) {
-        console.warn('Facebook OAuth preload pages warning:', pagesErr);
-      }
-      const encryptedSessionCookie = createEncryptedSession(longLivedToken, managedPages);
+      // Skip preloading pages inside /auth/callback to avoid doubling Meta Graph API calls right after login.
+      // /api/facebook/pages fetches and caches the asset list immediately once the popup closes.
+      const encryptedSessionCookie = createEncryptedSession(longLivedToken, []);
 
       res.cookie(SESSION_COOKIE_NAME, encryptedSessionCookie, {
         ...getCookieOptions(req, '/'),
@@ -435,13 +429,16 @@ export function createApiApp() {
       .slice(0, 24);
     const cachedAssets = managedAssetsCache.get(tokenKey);
 
-    try {
-      const assets =
-        !forceRefresh && cachedAssets && Date.now() - cachedAssets.fetchedAtMs < 30_000
-          ? cachedAssets.assets
-          : await fetchManagedAssets(session.accessToken);
+    const ASSET_CACHE_TTL_MS = 5 * 60_000;
+    const isCacheFresh =
+      !forceRefresh && cachedAssets && Date.now() - cachedAssets.fetchedAtMs < ASSET_CACHE_TTL_MS;
 
-      if (forceRefresh || !cachedAssets || Date.now() - cachedAssets.fetchedAtMs >= 30_000) {
+    try {
+      const assets = isCacheFresh
+        ? cachedAssets.assets
+        : await fetchManagedAssets(session.accessToken);
+
+      if (!isCacheFresh) {
         if (managedAssetsCache.size > 200) {
           const firstKey = managedAssetsCache.keys().next().value;
           if (firstKey) managedAssetsCache.delete(firstKey);
@@ -468,10 +465,39 @@ export function createApiApp() {
         })),
       });
     } catch (err) {
+      const rawMsg =
+        err instanceof Error ? err.message : 'មិនអាចទាញបញ្ជី Page Facebook បានទេ។';
+      const isRateLimit = isMetaRateLimitErrorMessage(rawMsg);
+
+      // Serve last-known cached assets during transient Meta rate limits so the UI doesn't drop to 0 Pages
+      if (isRateLimit && cachedAssets) {
+        session.pages.clear();
+        for (const p of cachedAssets.assets.pages) {
+          session.pages.set(p.id, p);
+        }
+        res.json({
+          account: cachedAssets.assets.account,
+          businesses: cachedAssets.assets.businesses,
+          pages: cachedAssets.assets.pages.map((p) => ({
+            id: p.id,
+            name: p.name,
+            category: p.category,
+            link: p.link,
+            assetSource: p.assetSource ?? 'account',
+            businessId: p.businessId ?? '',
+            businessName: p.businessName ?? '',
+            inAccount: Boolean(p.inAccount),
+          })),
+          rateLimited: true,
+        });
+        return;
+      }
+
       console.error('Failed to refresh managed Facebook pages:', err);
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'មិនអាចទាញបញ្ជី Page Facebook បានទេ។',
-      });
+      const friendlyMsg = isRateLimit
+        ? 'Meta Application Rate Limit (#4) បានពេញបណ្ដោះអាសន្ន — សូមបិទ Tab ចាស់ៗ ហើយរង់ចាំ ១០–៣០ នាទី (ឬមើលក្រាហ្វិកក្នុងទំព័រ Rate Limit) រួចចុច «សាកល្បងម្ដងទៀត»។'
+        : rawMsg;
+      res.status(isRateLimit ? 429 : 400).json({ error: friendlyMsg });
     }
   });
 

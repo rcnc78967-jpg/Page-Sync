@@ -247,17 +247,19 @@ export async function fetchManagedAssets(
     access_token: userAccessToken,
   }).toString()}`;
 
-  const [meResult] = await Promise.all([
-    fetchGraphJson<{ id?: string; name?: string }>(meUrl, 4000).catch(() => null),
-    collectPaginatedPages(
-      accountsUrl,
-      userAccessToken,
-      pageById,
-      { assetSource: 'account' },
-      true,
-      10,
-    ),
-  ]);
+  // Fetch /me/accounts first so a Meta rate-limit (#4/#17/#32) fails fast without firing extra Graph calls
+  await collectPaginatedPages(
+    accountsUrl,
+    userAccessToken,
+    pageById,
+    { assetSource: 'account' },
+    true,
+    10,
+  );
+
+  const meResult = await fetchGraphJson<{ id?: string; name?: string }>(meUrl, 4000).catch(
+    () => null,
+  );
 
   if (meResult?.ok && meResult.body.id) {
     account = {
@@ -279,58 +281,9 @@ export async function fetchManagedAssets(
     access_token: userAccessToken,
   }).toString()}`;
 
-  await Promise.allSettled([
-    (async () => {
-      const bizRes = await fetchGraphJson<{
-        data?: Array<{ id?: string; name?: string }>;
-      }>(businessesUrl, 5000);
-      if (!bizRes.ok || !Array.isArray(bizRes.body.data)) return;
-      const validBusinesses = bizRes.body.data
-        .filter((b): b is { id: string; name?: string } =>
-          Boolean(b.id && NUMERIC_ID_REGEX.test(b.id)),
-        )
-        .slice(0, 15);
-
-      for (const b of validBusinesses) {
-        businesses.push({
-          id: b.id,
-          name: (b.name || '').trim() || `Business Portfolio (${b.id})`,
-        });
-      }
-
-      await Promise.allSettled(
-        validBusinesses.flatMap((biz) => {
-          const bizName = (biz.name || '').trim() || `Business Portfolio (${biz.id})`;
-          return [
-            collectPaginatedPages(
-              `${GRAPH_BASE}/${encodeURIComponent(biz.id)}/owned_pages?${new URLSearchParams({
-                fields,
-                limit: '100',
-                access_token: userAccessToken,
-              }).toString()}`,
-              userAccessToken,
-              pageById,
-              { assetSource: 'business', businessId: biz.id, businessName: bizName },
-              false,
-              3,
-            ),
-            collectPaginatedPages(
-              `${GRAPH_BASE}/${encodeURIComponent(biz.id)}/client_pages?${new URLSearchParams({
-                fields,
-                limit: '100',
-                access_token: userAccessToken,
-              }).toString()}`,
-              userAccessToken,
-              pageById,
-              { assetSource: 'business', businessId: biz.id, businessName: bizName },
-              false,
-              3,
-            ),
-          ];
-        }),
-      );
-    })(),
-    collectPaginatedPages(
+  let hitRateLimit = false;
+  try {
+    await collectPaginatedPages(
       assignedUrl,
       userAccessToken,
       pageById,
@@ -339,10 +292,70 @@ export async function fetchManagedAssets(
         businessId: 'assigned',
         businessName: 'Business Portfolio (Assigned)',
       },
-      false,
+      true,
       5,
-    ),
-  ]);
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (isMetaRateLimitErrorMessage(msg)) {
+      hitRateLimit = true;
+    }
+  }
+
+  if (!hitRateLimit) {
+    try {
+      const bizRes = await fetchGraphJson<{
+        data?: Array<{ id?: string; name?: string }>;
+        error?: { code?: number; message?: string };
+      }>(businessesUrl, 5000);
+      if (isMetaRateLimitCode(bizRes.body.error?.code)) {
+        hitRateLimit = true;
+      } else if (bizRes.ok && Array.isArray(bizRes.body.data)) {
+        const validBusinesses = bizRes.body.data
+          .filter((b): b is { id: string; name?: string } =>
+            Boolean(b.id && NUMERIC_ID_REGEX.test(b.id)),
+          )
+          .slice(0, 15);
+
+        for (const b of validBusinesses) {
+          businesses.push({
+            id: b.id,
+            name: (b.name || '').trim() || `Business Portfolio (${b.id})`,
+          });
+        }
+
+        // Sequentially fetch each Business Portfolio's pages to prevent sudden rate-limit spikes
+        for (const biz of validBusinesses) {
+          if (hitRateLimit) break;
+          const bizName = (biz.name || '').trim() || `Business Portfolio (${biz.id})`;
+          for (const edge of ['owned_pages', 'client_pages'] as const) {
+            if (hitRateLimit) break;
+            try {
+              await collectPaginatedPages(
+                `${GRAPH_BASE}/${encodeURIComponent(biz.id)}/${edge}?${new URLSearchParams({
+                  fields,
+                  limit: '100',
+                  access_token: userAccessToken,
+                }).toString()}`,
+                userAccessToken,
+                pageById,
+                { assetSource: 'business', businessId: biz.id, businessName: bizName },
+                true,
+                3,
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : '';
+              if (isMetaRateLimitErrorMessage(msg)) {
+                hitRateLimit = true;
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Best-effort Business Portfolio lookup failure
+    }
+  }
 
   return {
     account,
