@@ -14,13 +14,11 @@ interface SyncSourceChartPanelProps {
 
 interface ChartSegment {
   key: SyncModeKey;
+  shortLabel: string;
   label: string;
-  caption: string;
   value: number;
   percent: number;
-  pulls?: number;
   color: string;
-  trackClass: string;
   barClass: string;
   textClass: string;
   lastAt: string | null;
@@ -62,40 +60,33 @@ export function SyncSourceChartPanel({
     const raw: Omit<ChartSegment, 'percent'>[] = [
       {
         key: 'webhook',
+        shortLabel: 'Webhook',
         label: webhookActive ? 'Webhook-First: សកម្ម' : 'Webhook-First: រង់ចាំសារ',
-        caption: '0% Meta API · ទទួលសារផ្ទាល់ពេលពិត',
         value: effectiveWebhookValue,
         color: '#10b981',
-        trackClass: 'bg-emerald-50',
         barClass: 'bg-emerald-500',
         textClass: 'text-emerald-700',
         lastAt: stats.lastWebhookAt,
       },
       {
         key: 'liveNameEnrich',
+        shortLabel: 'Live',
         label:
           syncPhase === 'live-all'
-            ? `Live: ទាញតែ Page ខ្វះឈ្មោះ`
+            ? 'Live: ទាញតែ Page ខ្វះឈ្មោះ'
             : 'Live: Auto-Sync ម្ដង 1 Page',
-        caption: liveSyncEnabled
-          ? `បើក · បានហៅ ${formatNumber(stats.liveNameEnrichPulls)} ដង (ម្ដង 1 Page)`
-          : `បិទ · បានហៅ ${formatNumber(stats.liveNameEnrichPulls)} ដង`,
         value: liveValue,
-        pulls: stats.liveNameEnrichPulls,
         color: '#2563eb',
-        trackClass: 'bg-blue-50',
         barClass: 'bg-blue-600',
         textClass: 'text-blue-700',
         lastAt: stats.lastLiveEnrichAt,
       },
       {
         key: 'manualSync',
+        shortLabel: 'FB Sync',
         label: manualLabel,
-        caption: `ទាញដោយដៃ / ដំបូង · បានហៅ ${formatNumber(stats.manualSyncPulls)} ដង`,
         value: manualValue,
-        pulls: stats.manualSyncPulls,
         color: '#d97706',
-        trackClass: 'bg-amber-50',
         barClass: 'bg-amber-500',
         textClass: 'text-amber-700',
         lastAt: stats.lastManualSyncAt,
@@ -106,7 +97,7 @@ export function SyncSourceChartPanel({
       return raw.map((item) => ({ ...item, percent: 0 }));
     }
 
-    // Largest-remainder rounding so displayed integer percentages always sum to 100%
+    // Largest-remainder rounding so integer percentages always sum to 100%
     const exactPcts = raw.map((item) => (item.value / totalValue) * 100);
     const floored = exactPcts.map((p) => Math.floor(p));
     let remainder = 100 - floored.reduce((a, b) => a + b, 0);
@@ -127,7 +118,6 @@ export function SyncSourceChartPanel({
   }, [
     stats,
     webhookActive,
-    liveSyncEnabled,
     syncPhase,
     effectiveWebhookValue,
     liveValue,
@@ -135,8 +125,8 @@ export function SyncSourceChartPanel({
     totalValue,
   ]);
 
-  const radius = 56;
-  const strokeWidth = 14;
+  const radius = 14;
+  const strokeWidth = 5;
   const circumference = 2 * Math.PI * radius;
 
   const arcData = useMemo(() => {
@@ -157,9 +147,12 @@ export function SyncSourceChartPanel({
       });
   }, [segments, totalValue, circumference]);
 
-  const focusedSegment = hoveredKey
-    ? segments.find((s) => s.key === hoveredKey) ?? null
-    : segments[0];
+  // Default center readout to hovered segment, otherwise the dominant active segment
+  const focusedSegment = useMemo(() => {
+    if (hoveredKey) return segments.find((s) => s.key === hoveredKey) ?? null;
+    if (totalValue <= 0) return null;
+    return [...segments].sort((a, b) => b.value - a.value)[0] ?? null;
+  }, [hoveredKey, segments, totalValue]);
 
   const activeProgressPct = activeSyncProgress
     ? Math.min(
@@ -174,73 +167,145 @@ export function SyncSourceChartPanel({
     : 0;
 
   return (
-    <section
-      aria-label="ក្រាហ្វិកសមាមាត្រប្រភពទិន្នន័យ Sync"
-      className="bg-white border border-slate-200 rounded-xl p-5"
+    <div
+      aria-label="សមាមាត្រការទាញទិន្នន័យតាមប្រភេទ (%)"
+      className="pt-3 border-t border-slate-100 flex flex-col gap-2"
     >
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-4 border-b border-slate-100">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900">
-            សមាមាត្រការទាញទិន្នន័យតាមប្រភេទ (%)
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            <span>ប្រចាំថ្ងៃ {stats.date}</span>
-            <span aria-hidden="true" className="mx-1.5">
-              ·
+      <div className="flex flex-col md:flex-row md:items-center gap-3">
+        {/* Mini Donut + Stacked Bar */}
+        <div className="flex items-center gap-2.5 flex-1 min-w-0">
+          <div
+            className="relative w-10 h-10 shrink-0"
+            title={
+              focusedSegment
+                ? `${focusedSegment.label}: ${focusedSegment.percent}% (${formatNumber(focusedSegment.value)})`
+                : 'សមាមាត្រការទាញទិន្នន័យ'
+            }
+          >
+            <svg viewBox="0 0 38 38" className="w-full h-full -rotate-90" role="img" aria-label="ក្រាហ្វិករង្វង់ភាគរយ">
+              <circle
+                cx="19"
+                cy="19"
+                r={radius}
+                fill="none"
+                stroke="#f1f5f9"
+                strokeWidth={strokeWidth}
+              />
+              {arcData.map((arc) => (
+                <circle
+                  key={arc.key}
+                  cx="19"
+                  cy="19"
+                  r={radius}
+                  fill="none"
+                  stroke={arc.color}
+                  strokeWidth={hoveredKey === arc.key ? strokeWidth + 1.5 : strokeWidth}
+                  strokeDasharray={arc.dashArray}
+                  strokeDashoffset={arc.dashOffset}
+                  strokeLinecap="butt"
+                  className="transition-all duration-300 cursor-pointer"
+                  style={{ opacity: hoveredKey && hoveredKey !== arc.key ? 0.35 : 1 }}
+                  onMouseEnter={() => setHoveredKey(arc.key)}
+                  onMouseLeave={() => setHoveredKey(null)}
+                />
+              ))}
+            </svg>
+            <span
+              className="absolute inset-0 flex items-center justify-center text-[10px] font-bold font-mono tabular-nums pointer-events-none"
+              style={{ color: focusedSegment ? focusedSegment.color : '#64748b' }}
+            >
+              {focusedSegment ? `${focusedSegment.percent}%` : '0%'}
             </span>
-            <span>សរុប {formatNumber(totalValue)} ប្រតិបត្តិការ</span>
-          </p>
+          </div>
+
+          <div className="flex-1 min-w-0 space-y-1.5">
+            {/* Compact segmented stacked percentage bar */}
+            <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden flex">
+              {totalValue > 0 &&
+                segments
+                  .filter((seg) => seg.percent > 0)
+                  .map((seg) => (
+                    <div
+                      key={seg.key}
+                      className={`h-full transition-all duration-500 cursor-pointer ${seg.barClass}`}
+                      style={{
+                        width: `${seg.percent}%`,
+                        opacity: hoveredKey && hoveredKey !== seg.key ? 0.35 : 1,
+                      }}
+                      title={`${seg.label}: ${seg.percent}% (${formatNumber(seg.value)})`}
+                      onMouseEnter={() => setHoveredKey(seg.key)}
+                      onMouseLeave={() => setHoveredKey(null)}
+                    />
+                  ))}
+            </div>
+
+            {/* Inline compact legend */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] leading-tight">
+              {segments.map((seg) => {
+                const isRunningHere = activeSyncProgress?.mode === seg.key;
+                const isFocused = hoveredKey === seg.key;
+                return (
+                  <div
+                    key={seg.key}
+                    onMouseEnter={() => setHoveredKey(seg.key)}
+                    onMouseLeave={() => setHoveredKey(null)}
+                    title={
+                      seg.lastAt
+                        ? `${seg.label} · ចុងក្រោយ ${formatTimeShort(seg.lastAt)}`
+                        : seg.label
+                    }
+                    className={`inline-flex items-center gap-1.5 cursor-default transition-opacity ${
+                      hoveredKey && !isFocused ? 'opacity-50' : 'opacity-100'
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-[2px] shrink-0"
+                      style={{ backgroundColor: seg.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-slate-600 whitespace-nowrap">{seg.label}</span>
+                    <span className={`font-mono tabular-nums font-semibold ${seg.textClass}`}>
+                      {seg.percent}%
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-400">
+                      ({formatNumber(seg.value)})
+                    </span>
+                    {isRunningHere && (
+                      <span className={`font-mono tabular-nums font-medium ${seg.textClass}`}>
+                        · {activeSyncProgress.completed + 1}/{activeSyncProgress.total} ({activeProgressPct}%)
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Quiet meta / reset on right */}
+        <div className="flex items-center gap-2.5 shrink-0 text-[11px] text-slate-500 pl-12 md:pl-0">
+          <span className="font-mono tabular-nums whitespace-nowrap">
+            សរុប {formatNumber(totalValue)}
+          </span>
+          {!liveSyncEnabled && (
+            <span className="text-slate-400 whitespace-nowrap">· Live បិទ</span>
+          )}
           {totalValue > 0 && (
             <button
               type="button"
               onClick={onResetStats}
-              className="text-xs font-medium text-slate-500 hover:text-slate-800 whitespace-nowrap transition-colors"
+              className="text-slate-500 hover:text-slate-800 underline-offset-2 hover:underline whitespace-nowrap transition-colors"
             >
-              សម្អាតស្ថិតិ
+              សម្អាត
             </button>
           )}
         </div>
       </div>
 
-      {/* Live in-progress banner (renders ONLY while actively pulling data) */}
+      {/* Slim inline progress bar ONLY while actively pulling */}
       {activeSyncProgress && (
-        <div
-          className={`mt-4 rounded-lg border px-4 py-3 ${
-            activeSyncProgress.mode === 'liveNameEnrich'
-              ? 'bg-blue-50/70 border-blue-200/80'
-              : 'bg-amber-50/70 border-amber-200/80'
-          }`}
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 text-xs">
-            <span
-              className={`font-medium ${
-                activeSyncProgress.mode === 'liveNameEnrich'
-                  ? 'text-blue-800'
-                  : 'text-amber-800'
-              }`}
-            >
-              {activeSyncProgress.mode === 'liveNameEnrich'
-                ? `កំពុងទាញ Live: ទាញតែ Page ខ្វះឈ្មោះ`
-                : `កំពុងទាញទិន្នន័យ FB (${activeSyncProgress.days} ថ្ងៃ)`}
-              <span aria-hidden="true" className="mx-1.5">
-                ·
-              </span>
-              <span className="font-normal">{activeSyncProgress.pageName}</span>
-            </span>
-            <span
-              className={`font-mono tabular-nums font-semibold shrink-0 ${
-                activeSyncProgress.mode === 'liveNameEnrich'
-                  ? 'text-blue-700'
-                  : 'text-amber-700'
-              }`}
-            >
-              {activeSyncProgress.completed + 1}/{activeSyncProgress.total} Page · {activeProgressPct}%
-            </span>
-          </div>
-          <div className="mt-2 h-2 w-full rounded-full bg-white/90 overflow-hidden">
+        <div className="flex items-center gap-2.5 pl-12">
+          <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
             <div
               className={`h-full rounded-full transition-all duration-300 ${
                 activeSyncProgress.mode === 'liveNameEnrich' ? 'bg-blue-600' : 'bg-amber-500'
@@ -248,143 +313,15 @@ export function SyncSourceChartPanel({
               style={{ width: `${activeProgressPct}%` }}
             />
           </div>
+          <span
+            className={`text-[11px] font-medium whitespace-nowrap truncate max-w-[260px] ${
+              activeSyncProgress.mode === 'liveNameEnrich' ? 'text-blue-700' : 'text-amber-700'
+            }`}
+          >
+            {activeSyncProgress.pageName} · {activeSyncProgress.completed + 1}/{activeSyncProgress.total} ({activeProgressPct}%)
+          </span>
         </div>
       )}
-
-      {/* Donut Chart + Horizontal % Breakdown */}
-      <div className="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-        {/* Donut SVG */}
-        <div className="lg:col-span-4 flex flex-col items-center justify-center">
-          <div className="relative w-36 h-36">
-            <svg
-              viewBox="0 0 144 144"
-              className="w-full h-full -rotate-90"
-              role="img"
-              aria-label="ក្រាហ្វិករង្វង់ភាគរយនៃការទាញទិន្នន័យ"
-            >
-              <circle
-                cx="72"
-                cy="72"
-                r={radius}
-                fill="none"
-                stroke="#f1f5f9"
-                strokeWidth={strokeWidth}
-              />
-              {arcData.map((arc) => {
-                const isActive = hoveredKey === arc.key;
-                const isDimmed = hoveredKey !== null && !isActive;
-                return (
-                  <circle
-                    key={arc.key}
-                    cx="72"
-                    cy="72"
-                    r={radius}
-                    fill="none"
-                    stroke={arc.color}
-                    strokeWidth={isActive ? strokeWidth + 3 : strokeWidth}
-                    strokeDasharray={arc.dashArray}
-                    strokeDashoffset={arc.dashOffset}
-                    strokeLinecap="butt"
-                    className="transition-all duration-300 cursor-pointer"
-                    style={{ opacity: isDimmed ? 0.35 : 1 }}
-                    onMouseEnter={() => setHoveredKey(arc.key)}
-                    onMouseLeave={() => setHoveredKey(null)}
-                  />
-                );
-              })}
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-3">
-              <span
-                className="text-2xl font-bold font-mono tabular-nums leading-none"
-                style={{
-                  color: totalValue > 0 && focusedSegment ? focusedSegment.color : '#64748b',
-                }}
-              >
-                {totalValue > 0 && focusedSegment ? `${focusedSegment.percent}%` : '0%'}
-              </span>
-              <span className="text-[11px] text-slate-500 mt-1 leading-tight truncate max-w-[92px]">
-                {totalValue > 0 && focusedSegment
-                  ? focusedSegment.key === 'webhook'
-                    ? 'Webhook'
-                    : focusedSegment.key === 'liveNameEnrich'
-                      ? 'Live'
-                      : 'FB Sync'
-                  : 'គ្មានទិន្នន័យ'}
-              </span>
-            </div>
-          </div>
-          {totalValue === 0 && (
-            <p className="text-[11px] text-slate-400 mt-2 text-center">
-              ភាគរយនឹងបង្ហាញស្វ័យប្រវត្តិពេលមានសារ Webhook ឬទាញទិន្នន័យ FB
-            </p>
-          )}
-        </div>
-
-        {/* Horizontal % Bars */}
-        <div className="lg:col-span-8 space-y-4">
-          {segments.map((seg) => {
-            const isHighlighted = hoveredKey === seg.key;
-            const isLiveRunningHere = activeSyncProgress?.mode === seg.key;
-            return (
-              <div
-                key={seg.key}
-                onMouseEnter={() => setHoveredKey(seg.key)}
-                onMouseLeave={() => setHoveredKey(null)}
-                className={`rounded-lg px-3 py-2.5 transition-colors ${
-                  isHighlighted || isLiveRunningHere ? 'bg-slate-50' : ''
-                }`}
-              >
-                <div className="flex items-baseline justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="w-2.5 h-2.5 rounded-sm shrink-0"
-                        style={{ backgroundColor: seg.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="text-xs sm:text-sm font-medium text-slate-900 truncate">
-                        {seg.label}
-                      </span>
-                      {isLiveRunningHere && (
-                        <span className={`text-[11px] font-medium shrink-0 ${seg.textClass}`}>
-                          (កំពុងទាញ...)
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5 pl-[18px] tabular-nums">
-                      <span>{seg.caption}</span>
-                      {seg.lastAt && (
-                        <>
-                          <span aria-hidden="true" className="mx-1.5">
-                            ·
-                          </span>
-                          <span>ចុងក្រោយ {formatTimeShort(seg.lastAt)}</span>
-                        </>
-                      )}
-                    </p>
-                  </div>
-
-                  <div className="text-right shrink-0 tabular-nums font-mono">
-                    <span className={`text-sm sm:text-base font-bold ${seg.textClass}`}>
-                      {seg.percent}%
-                    </span>
-                    <span className="block text-[11px] text-slate-500">
-                      {formatNumber(seg.value)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className={`mt-2 h-2.5 w-full rounded-full overflow-hidden ${seg.trackClass}`}>
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${seg.barClass}`}
-                    style={{ width: `${seg.percent}%` }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </section>
+    </div>
   );
 }

@@ -414,6 +414,17 @@ export function AutoResponderReportView({
             </span>
           </div>
         </div>
+
+        {/* Compact Sync Source Percentage Bar inside top toolbar */}
+        <SyncSourceChartPanel
+          stats={syncSourceStats}
+          baselineWebhookRowsToday={baselineWebhookRowsToday}
+          activeSyncProgress={activeSyncProgress}
+          webhookActive={webhookActive}
+          liveSyncEnabled={liveSyncEnabled}
+          syncPhase={syncPhase}
+          onResetStats={onResetSyncStats}
+        />
       </div>
 
       {syncMessage && (
@@ -421,17 +432,6 @@ export function AutoResponderReportView({
           {syncMessage}
         </div>
       )}
-
-      {/* Sync Source Percentage Breakdown Chart */}
-      <SyncSourceChartPanel
-        stats={syncSourceStats}
-        baselineWebhookRowsToday={baselineWebhookRowsToday}
-        activeSyncProgress={activeSyncProgress}
-        webhookActive={webhookActive}
-        liveSyncEnabled={liveSyncEnabled}
-        syncPhase={syncPhase}
-        onResetStats={onResetSyncStats}
-      />
 
       {/* Automatic Chatter & Responder Tracking Report */}
       <div className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl overflow-hidden">
