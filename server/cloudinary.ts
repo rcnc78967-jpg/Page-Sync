@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 
 export type CloudinaryUploadKind = 'image' | 'audio' | 'video';
 
@@ -20,24 +18,6 @@ export interface CloudinaryUploadSignature {
   signature: string;
   resourceType: 'image' | 'video';
   maxBytes: number;
-}
-
-let cachedFirebaseApiKey: string | null = null;
-
-function getFirebaseWebApiKey(): string {
-  const envKey = (process.env['FIREBASE_WEB_API_KEY'] || '').trim();
-  if (envKey) return envKey;
-  if (cachedFirebaseApiKey !== null) return cachedFirebaseApiKey;
-
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    const raw = fs.readFileSync(configPath, 'utf8');
-    const parsed = JSON.parse(raw) as { apiKey?: unknown };
-    cachedFirebaseApiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
-  } catch {
-    cachedFirebaseApiKey = '';
-  }
-  return cachedFirebaseApiKey;
 }
 
 export function getCloudinaryConfig(): CloudinaryConfig | null {
@@ -63,49 +43,6 @@ export function getCloudinaryConfig(): CloudinaryConfig | null {
 
 export function isCloudinaryConfigured(): boolean {
   return getCloudinaryConfig() !== null;
-}
-
-export async function verifyFirebaseIdToken(
-  authorizationHeader: string | undefined,
-): Promise<{ uid: string; emailVerified: boolean } | null> {
-  if (!authorizationHeader || !authorizationHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  const idToken = authorizationHeader.slice('Bearer '.length).trim();
-  if (!idToken || idToken.length > 4096) {
-    return null;
-  }
-
-  const apiKey = getFirebaseWebApiKey();
-  if (!apiKey) {
-    return null;
-  }
-
-  try {
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-        signal: AbortSignal.timeout(8000),
-      },
-    );
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as {
-      users?: Array<{ localId?: unknown; emailVerified?: unknown; disabled?: unknown }>;
-    };
-    const user = data.users?.[0];
-    if (!user || typeof user.localId !== 'string' || !user.localId || user.disabled === true) {
-      return null;
-    }
-    return {
-      uid: user.localId,
-      emailVerified: user.emailVerified === true,
-    };
-  } catch {
-    return null;
-  }
 }
 
 export function createSignedCloudinaryUpload(params: {

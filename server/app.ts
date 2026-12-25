@@ -49,14 +49,14 @@ import {
   createSignedCloudinaryUpload,
   getCloudinaryConfig,
   isCloudinaryConfigured,
-  verifyFirebaseIdToken,
   type CloudinaryUploadKind,
 } from './cloudinary.ts';
 import {
-  isFirebaseAdminConfigured,
-  persistWebhookEventsToFirestore,
+  isSupabaseAdminConfigured,
+  persistWebhookEventsToSupabase,
+  verifySupabaseAccessToken,
   webhookEventKey,
-} from './firebaseAdmin.ts';
+} from './supabaseAdmin.ts';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
 const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token';
@@ -593,13 +593,13 @@ export function createApiApp() {
       );
 
       let savedEventKeys = new Set<string>();
-      if (emitted.length > 0 && isFirebaseAdminConfigured()) {
+      if (emitted.length > 0 && isSupabaseAdminConfigured()) {
         if (signatureVerified) {
-          const persisted = await persistWebhookEventsToFirestore(emitted);
+          const persisted = await persistWebhookEventsToSupabase(emitted);
           savedEventKeys = persisted.savedEventKeys;
         } else {
           console.warn(
-            '[webhook] Skipping Admin Firestore write because FACEBOOK_APP_SECRET is not configured for signature verification.',
+            '[webhook] Skipping Supabase Admin write because FACEBOOK_APP_SECRET is not configured for signature verification.',
           );
         }
       }
@@ -1437,12 +1437,12 @@ export function createApiApp() {
       return;
     }
 
-    // Require either a verified Firebase Auth ID token or an active Facebook OAuth session
+    // Require either a verified Supabase Auth Bearer token or an active Facebook OAuth session
     const fbSession = getSession(req.cookies?.[SESSION_COOKIE_NAME] as string | undefined);
-    const firebaseUser = await verifyFirebaseIdToken(req.headers.authorization);
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
 
-    const isFirebaseAuthorized = Boolean(firebaseUser && firebaseUser.emailVerified);
-    if (!isFirebaseAuthorized && !fbSession) {
+    const isSupabaseAuthorized = Boolean(supabaseUser && supabaseUser.emailVerified);
+    if (!isSupabaseAuthorized && !fbSession) {
       res.status(401).json({
         error: 'សូមចូលគណនី (Google Login) ឬភ្ជាប់ Facebook ជាមុនសិន ដើម្បី Upload ឯកសារ។',
       });
@@ -1457,7 +1457,7 @@ export function createApiApp() {
       return;
     }
 
-    const ownerKey = firebaseUser?.uid || fbSession?.sid || 'shared';
+    const ownerKey = supabaseUser?.uid || fbSession?.sid || 'shared';
     const signed = createSignedCloudinaryUpload({
       config,
       kind,

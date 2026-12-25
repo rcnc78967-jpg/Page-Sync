@@ -1,4 +1,4 @@
-import { auth } from './firebase';
+import { getSupabaseAccessToken } from './supabase';
 
 export type CloudinaryUploadKind = 'image' | 'audio' | 'video';
 
@@ -140,12 +140,9 @@ export async function uploadMediaToCloudinary(params: {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  const currentUser = auth.currentUser;
-  if (currentUser) {
-    const idToken = await currentUser.getIdToken();
-    if (idToken) {
-      headers['Authorization'] = `Bearer ${idToken}`;
-    }
+  const accessToken = await getSupabaseAccessToken();
+  if (accessToken) {
+    headers['Authorization'] = `Bearer ${accessToken}`;
   }
 
   const signResp = await fetch('/api/cloudinary/sign', {

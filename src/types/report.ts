@@ -1,4 +1,4 @@
-import type { Timestamp } from 'firebase/firestore';
+export type TimestampValue = string | { seconds: number; nanoseconds?: number } | null;
 
 export const SCHEMA_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_\-]+$/,
@@ -50,8 +50,8 @@ export interface FacebookPage {
   dailyChatTarget: number;
   dailyCommentTarget: number;
   isActive: boolean;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: TimestampValue;
+  updatedAt: TimestampValue;
 }
 
 export interface FacebookPageInput {
@@ -75,8 +75,8 @@ export interface DailyReport {
   commentCount: number;
   note: string;
   syncSource: SyncSource;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: TimestampValue;
+  updatedAt: TimestampValue;
 }
 
 export interface DailyReportInput {
@@ -113,8 +113,8 @@ export interface PageInteraction {
   mediaName?: string;
   latestSenderRole?: InteractionSenderRole;
   latestSenderName?: string;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: TimestampValue;
+  updatedAt: TimestampValue;
 }
 
 export type MissedSlaStatus = 'unreplied' | 'replied_late';
@@ -141,8 +141,8 @@ export interface MissedSlaAlert {
   status: MissedSlaStatus;
   durationMs: number;
   permalinkUrl: string;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: TimestampValue;
+  updatedAt: TimestampValue;
 }
 
 export function clampInt(value: number, min: number, max: number): number {
@@ -185,8 +185,8 @@ export interface ChatBot {
   steps?: ChatBotStep[];
   sortOrder: number;
   isActive: boolean;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
+  createdAt: TimestampValue;
+  updatedAt: TimestampValue;
 }
 
 export interface ChatBotInput {

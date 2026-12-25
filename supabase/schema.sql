@@ -1,0 +1,479 @@
+-- ============================================================================
+-- PagePulse — Pure Supabase (PostgreSQL + RLS + Realtime) Schema
+-- Run this entire script once in Supabase Dashboard -> SQL Editor -> New Query
+-- Safe to re-run (idempotent).
+-- ============================================================================
+
+create extension if not exists pgcrypto;
+
+-- ----------------------------------------------------------------------------
+-- 1. Helper Functions (Email Verification, Master Developer & Updated Timestamp)
+-- ----------------------------------------------------------------------------
+
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+create or replace function public.is_verified_user()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select
+    auth.uid() is not null
+    and (
+      coalesce((auth.jwt() -> 'user_metadata' ->> 'email_verified')::boolean, false) = true
+      or exists (
+        select 1
+        from auth.users u
+        where u.id = auth.uid()
+          and u.email_confirmed_at is not null
+      )
+    );
+$$;
+
+create or replace function public.is_master_developer()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select
+    public.is_verified_user()
+    and lower(coalesce(auth.jwt() ->> 'email', '')) = 'darahouthr@gmail.com';
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 2. Tables
+-- ----------------------------------------------------------------------------
+
+create table if not exists public.pages (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  name text not null check (char_length(name) between 1 and 80),
+  category text not null check (char_length(category) between 1 and 50),
+  page_handle text not null default '' check (char_length(page_handle) <= 80),
+  fb_page_id text not null default '' check (char_length(fb_page_id) <= 64 and fb_page_id ~ '^[a-zA-Z0-9_-]*$'),
+  auto_sync_enabled boolean not null default false,
+  last_synced_at text not null default '' check (char_length(last_synced_at) <= 40),
+  daily_chat_target integer not null default 0 check (daily_chat_target between 0 and 100000),
+  daily_comment_target integer not null default 0 check (daily_comment_target between 0 and 100000),
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_pages_owner_id on public.pages(owner_id);
+create index if not exists idx_pages_fb_page_id on public.pages(fb_page_id) where fb_page_id <> '';
+
+create table if not exists public.daily_reports (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null references public.pages(id) on delete cascade,
+  page_name text not null check (char_length(page_name) between 1 and 80),
+  date text not null check (date ~ '^\d{4}-\d{2}-\d{2}$'),
+  chat_count integer not null default 0 check (chat_count between 0 and 1000000),
+  comment_count integer not null default 0 check (comment_count between 0 and 1000000),
+  note text not null default '' check (char_length(note) <= 300),
+  sync_source text not null default 'manual' check (sync_source in ('manual', 'facebook')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_daily_reports_owner_date on public.daily_reports(owner_id, date desc);
+create index if not exists idx_daily_reports_page_id on public.daily_reports(page_id);
+
+create table if not exists public.page_interactions (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null references public.pages(id) on delete cascade,
+  fb_page_id text not null default '' check (char_length(fb_page_id) <= 64 and fb_page_id ~ '^[a-zA-Z0-9_-]*$'),
+  page_name text not null check (char_length(page_name) between 1 and 80),
+  interaction_type text not null check (interaction_type in ('comment', 'chat')),
+  external_id text not null check (external_id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  actor_id text not null default '' check (char_length(actor_id) <= 64 and actor_id ~ '^[a-zA-Z0-9_-]*$'),
+  actor_name text not null check (char_length(actor_name) between 1 and 120),
+  message text not null default '' check (char_length(message) <= 300),
+  date text not null check (date ~ '^\d{4}-\d{2}-\d{2}$'),
+  occurred_at text not null default '' check (char_length(occurred_at) <= 40),
+  permalink_url text not null default '' check (char_length(permalink_url) <= 300),
+  responder_id text not null default '' check (char_length(responder_id) <= 64 and responder_id ~ '^[a-zA-Z0-9_-]*$'),
+  responder_name text not null default '' check (char_length(responder_name) <= 120),
+  reply_message text not null default '' check (char_length(reply_message) <= 300),
+  replied_at text not null default '' check (char_length(replied_at) <= 40),
+  reply_to_name text not null default '' check (char_length(reply_to_name) <= 120),
+  media_type text not null default '' check (media_type in ('', 'image', 'video', 'audio', 'sticker', 'file')),
+  media_url text not null default '' check (char_length(media_url) <= 2000),
+  media_preview_url text not null default '' check (char_length(media_preview_url) <= 2000),
+  media_name text not null default '' check (char_length(media_name) <= 200),
+  latest_sender_role text not null default '' check (latest_sender_role in ('', 'customer', 'responder')),
+  latest_sender_name text not null default '' check (char_length(latest_sender_name) <= 120),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_page_interactions_owner_date on public.page_interactions(owner_id, date desc);
+create index if not exists idx_page_interactions_page_actor on public.page_interactions(page_id, actor_id) where actor_id <> '';
+create index if not exists idx_page_interactions_fb_page on public.page_interactions(fb_page_id) where fb_page_id <> '';
+
+create table if not exists public.missed_sla_alerts (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null references public.pages(id) on delete cascade,
+  fb_page_id text not null default '' check (char_length(fb_page_id) <= 64 and fb_page_id ~ '^[a-zA-Z0-9_-]*$'),
+  page_name text not null check (char_length(page_name) between 1 and 80),
+  interaction_id text not null check (interaction_id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  interaction_type text not null check (interaction_type in ('comment', 'chat')),
+  external_id text not null check (external_id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  actor_id text not null default '' check (char_length(actor_id) <= 64 and actor_id ~ '^[a-zA-Z0-9_-]*$'),
+  actor_name text not null check (char_length(actor_name) between 1 and 120),
+  message text not null default '' check (char_length(message) <= 300),
+  date text not null check (date ~ '^\d{4}-\d{2}-\d{2}$'),
+  occurred_at text not null default '' check (char_length(occurred_at) <= 40),
+  detected_overdue_at text not null default '' check (char_length(detected_overdue_at) <= 40),
+  responder_id text not null default '' check (char_length(responder_id) <= 64 and responder_id ~ '^[a-zA-Z0-9_-]*$'),
+  responder_name text not null default '' check (char_length(responder_name) <= 120),
+  reply_message text not null default '' check (char_length(reply_message) <= 300),
+  replied_at text not null default '' check (char_length(replied_at) <= 40),
+  status text not null check (status in ('unreplied', 'replied_late')),
+  duration_ms bigint not null default 0 check (duration_ms between 0 and 31536000000),
+  permalink_url text not null default '' check (char_length(permalink_url) <= 300),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_missed_sla_owner_date on public.missed_sla_alerts(owner_id, date desc);
+create index if not exists idx_missed_sla_page_id on public.missed_sla_alerts(page_id);
+
+create table if not exists public.chat_bots (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null default '' check (char_length(page_id) <= 128 and page_id ~ '^[a-zA-Z0-9_-]*$'),
+  page_name text not null default '' check (char_length(page_name) <= 80),
+  title text not null check (char_length(title) between 1 and 80),
+  category text not null default '' check (char_length(category) <= 40),
+  emoji text not null default '' check (char_length(emoji) <= 16),
+  text text not null default '' check (char_length(text) <= 2000),
+  image_data_url text not null default '' check (char_length(image_data_url) <= 450000),
+  image_url text not null default '' check (char_length(image_url) <= 2000 and (image_url = '' or image_url like 'https://%')),
+  audio_data_url text not null default '' check (char_length(audio_data_url) <= 450000),
+  audio_url text not null default '' check (char_length(audio_url) <= 2000 and (audio_url = '' or audio_url like 'https://%')),
+  audio_name text not null default '' check (char_length(audio_name) <= 120),
+  video_url text not null default '' check (char_length(video_url) <= 2000 and (video_url = '' or video_url like 'https://%')),
+  video_name text not null default '' check (char_length(video_name) <= 120),
+  steps jsonb not null default '[]'::jsonb check (jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) <= 50),
+  sort_order integer not null default 0 check (sort_order between 0 and 100000),
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_chat_bots_owner_id on public.chat_bots(owner_id);
+
+create table if not exists public.user_licenses (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  email text unique not null check (char_length(email) between 3 and 160),
+  display_name text not null default '' check (char_length(display_name) <= 120),
+  photo_url text not null default '' check (char_length(photo_url) <= 500 and (photo_url = '' or photo_url like 'https://%')),
+  status text not null check (status in ('active', 'disabled')),
+  plan text not null check (plan in ('trial', 'paid', 'developer')),
+  trial_started_at_ms bigint not null check (trial_started_at_ms between 1700000000000 and 4102444800000),
+  expires_at_ms bigint not null check (expires_at_ms between 1700000000000 and 4102444800000),
+  note text not null default '' check (char_length(note) <= 300),
+  last_login_at_ms bigint not null check (last_login_at_ms between 1700000000000 and 4102444800000),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.app_config (
+  id text primary key check (id = 'developer'),
+  telegram_url text not null default '' check (char_length(telegram_url) <= 300 and (telegram_url = '' or telegram_url ~ '^https://(t\.me|telegram\.me)/[A-Za-z0-9_/+\-?=&.%]+$')),
+  telegram_handle text not null default '' check (char_length(telegram_handle) <= 80),
+  support_note text not null default '' check (char_length(support_note) <= 300),
+  updated_by uuid not null references auth.users(id),
+  updated_at timestamptz not null default now()
+);
+
+-- ----------------------------------------------------------------------------
+-- 3. Triggers (updated_at + License Privilege Escalation Guard)
+-- ----------------------------------------------------------------------------
+
+drop trigger if exists trg_pages_updated_at on public.pages;
+create trigger trg_pages_updated_at before update on public.pages
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_daily_reports_updated_at on public.daily_reports;
+create trigger trg_daily_reports_updated_at before update on public.daily_reports
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_page_interactions_updated_at on public.page_interactions;
+create trigger trg_page_interactions_updated_at before update on public.page_interactions
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_missed_sla_alerts_updated_at on public.missed_sla_alerts;
+create trigger trg_missed_sla_alerts_updated_at before update on public.missed_sla_alerts
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_chat_bots_updated_at on public.chat_bots;
+create trigger trg_chat_bots_updated_at before update on public.chat_bots
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_user_licenses_updated_at on public.user_licenses;
+create trigger trg_user_licenses_updated_at before update on public.user_licenses
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_app_config_updated_at on public.app_config;
+create trigger trg_app_config_updated_at before update on public.app_config
+  for each row execute function public.set_updated_at();
+
+create or replace function public.enforce_user_license_update_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  -- Service role / backend admin bypasses JWT checks
+  if current_user in ('postgres', 'service_role') then
+    return new;
+  end if;
+
+  if public.is_master_developer() then
+    new.user_id = old.user_id;
+    new.email = old.email;
+    new.trial_started_at_ms = old.trial_started_at_ms;
+    new.created_at = old.created_at;
+    return new;
+  end if;
+
+  -- Regular users can only refresh profile fields & last_login_at_ms
+  if new.user_id is distinct from old.user_id
+     or new.email is distinct from old.email
+     or new.status is distinct from old.status
+     or new.plan is distinct from old.plan
+     or new.trial_started_at_ms is distinct from old.trial_started_at_ms
+     or new.expires_at_ms is distinct from old.expires_at_ms
+     or new.note is distinct from old.note
+     or new.created_at is distinct from old.created_at then
+    raise exception 'Only the Master Developer can modify license status, plan, expiry, or notes.';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_user_licenses_guard on public.user_licenses;
+create trigger trg_user_licenses_guard before update on public.user_licenses
+  for each row execute function public.enforce_user_license_update_guard();
+
+-- ----------------------------------------------------------------------------
+-- 4. Row Level Security (RLS)
+-- ----------------------------------------------------------------------------
+
+alter table public.pages enable row level security;
+alter table public.daily_reports enable row level security;
+alter table public.page_interactions enable row level security;
+alter table public.missed_sla_alerts enable row level security;
+alter table public.chat_bots enable row level security;
+alter table public.user_licenses enable row level security;
+alter table public.app_config enable row level security;
+
+-- pages
+drop policy if exists "pages_select_own" on public.pages;
+create policy "pages_select_own" on public.pages for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "pages_insert_own" on public.pages;
+create policy "pages_insert_own" on public.pages for insert
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "pages_update_own" on public.pages;
+create policy "pages_update_own" on public.pages for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "pages_delete_own" on public.pages;
+create policy "pages_delete_own" on public.pages for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+-- daily_reports
+drop policy if exists "daily_reports_select_own" on public.daily_reports;
+create policy "daily_reports_select_own" on public.daily_reports for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "daily_reports_insert_own" on public.daily_reports;
+create policy "daily_reports_insert_own" on public.daily_reports for insert
+  with check (
+    public.is_verified_user()
+    and auth.uid() = owner_id
+    and exists (
+      select 1 from public.pages p
+      where p.id = page_id and p.owner_id = auth.uid()
+    )
+  );
+
+drop policy if exists "daily_reports_update_own" on public.daily_reports;
+create policy "daily_reports_update_own" on public.daily_reports for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "daily_reports_delete_own" on public.daily_reports;
+create policy "daily_reports_delete_own" on public.daily_reports for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+-- page_interactions
+drop policy if exists "page_interactions_select_own" on public.page_interactions;
+create policy "page_interactions_select_own" on public.page_interactions for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "page_interactions_insert_own" on public.page_interactions;
+create policy "page_interactions_insert_own" on public.page_interactions for insert
+  with check (
+    public.is_verified_user()
+    and auth.uid() = owner_id
+    and exists (
+      select 1 from public.pages p
+      where p.id = page_id and p.owner_id = auth.uid()
+    )
+  );
+
+drop policy if exists "page_interactions_update_own" on public.page_interactions;
+create policy "page_interactions_update_own" on public.page_interactions for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "page_interactions_delete_own" on public.page_interactions;
+create policy "page_interactions_delete_own" on public.page_interactions for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+-- missed_sla_alerts
+drop policy if exists "missed_sla_select_own" on public.missed_sla_alerts;
+create policy "missed_sla_select_own" on public.missed_sla_alerts for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "missed_sla_insert_own" on public.missed_sla_alerts;
+create policy "missed_sla_insert_own" on public.missed_sla_alerts for insert
+  with check (
+    public.is_verified_user()
+    and auth.uid() = owner_id
+    and exists (
+      select 1 from public.pages p
+      where p.id = page_id and p.owner_id = auth.uid()
+    )
+  );
+
+drop policy if exists "missed_sla_update_own" on public.missed_sla_alerts;
+create policy "missed_sla_update_own" on public.missed_sla_alerts for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "missed_sla_delete_own" on public.missed_sla_alerts;
+create policy "missed_sla_delete_own" on public.missed_sla_alerts for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+-- chat_bots
+drop policy if exists "chat_bots_select_own" on public.chat_bots;
+create policy "chat_bots_select_own" on public.chat_bots for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "chat_bots_insert_own" on public.chat_bots;
+create policy "chat_bots_insert_own" on public.chat_bots for insert
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "chat_bots_update_own" on public.chat_bots;
+create policy "chat_bots_update_own" on public.chat_bots for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "chat_bots_delete_own" on public.chat_bots;
+create policy "chat_bots_delete_own" on public.chat_bots for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+-- user_licenses
+drop policy if exists "user_licenses_select" on public.user_licenses;
+create policy "user_licenses_select" on public.user_licenses for select
+  using (
+    public.is_verified_user()
+    and (auth.uid() = user_id or public.is_master_developer())
+  );
+
+drop policy if exists "user_licenses_insert" on public.user_licenses;
+create policy "user_licenses_insert" on public.user_licenses for insert
+  with check (
+    public.is_verified_user()
+    and auth.uid() = user_id
+    and lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
+    and (
+      public.is_master_developer()
+      or (
+        status = 'active'
+        and plan = 'trial'
+        and expires_at_ms = trial_started_at_ms + 1296000000
+      )
+    )
+  );
+
+drop policy if exists "user_licenses_update" on public.user_licenses;
+create policy "user_licenses_update" on public.user_licenses for update
+  using (
+    public.is_verified_user()
+    and (auth.uid() = user_id or public.is_master_developer())
+  )
+  with check (
+    public.is_verified_user()
+    and (auth.uid() = user_id or public.is_master_developer())
+  );
+
+drop policy if exists "user_licenses_delete" on public.user_licenses;
+create policy "user_licenses_delete" on public.user_licenses for delete
+  using (public.is_master_developer());
+
+-- app_config
+drop policy if exists "app_config_select" on public.app_config;
+create policy "app_config_select" on public.app_config for select
+  using (auth.uid() is not null and id = 'developer');
+
+drop policy if exists "app_config_insert" on public.app_config;
+create policy "app_config_insert" on public.app_config for insert
+  with check (public.is_master_developer() and id = 'developer' and updated_by = auth.uid());
+
+drop policy if exists "app_config_update" on public.app_config;
+create policy "app_config_update" on public.app_config for update
+  using (public.is_master_developer() and id = 'developer')
+  with check (public.is_master_developer() and id = 'developer' and updated_by = auth.uid());
+
+-- ----------------------------------------------------------------------------
+-- 5. Enable Supabase Realtime
+-- ----------------------------------------------------------------------------
+
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array[
+    'pages',
+    'daily_reports',
+    'page_interactions',
+    'missed_sla_alerts',
+    'chat_bots',
+    'user_licenses',
+    'app_config'
+  ]
+  loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', tbl);
+    exception
+      when duplicate_object then null;
+      when undefined_object then null;
+    end;
+  end loop;
+end $$;

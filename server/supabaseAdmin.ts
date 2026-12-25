@@ -1,0 +1,481 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { WebhookRealtimeEvent } from './realtimeHub.ts';
+
+const DEFAULT_TZ_OFFSET_MINUTES = -420; // Cambodia (UTC+7)
+const PAGES_CACHE_TTL_MS = 30_000;
+const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+interface AdminCachedPage {
+  id: string;
+  ownerId: string;
+  fbPageId: string;
+  name: string;
+}
+
+interface PageCacheEntry {
+  fetchedAtMs: number;
+  pages: AdminCachedPage[];
+}
+
+interface ExistingInteractionRow {
+  id: string;
+  owner_id: string;
+  page_id: string;
+  fb_page_id: string;
+  page_name: string;
+  interaction_type: 'chat' | 'comment';
+  external_id: string;
+  actor_id: string;
+  actor_name: string;
+  message: string;
+  date: string;
+  occurred_at: string;
+  permalink_url: string;
+  responder_id: string;
+  responder_name: string;
+  reply_message: string;
+  replied_at: string;
+  reply_to_name: string;
+  media_type: string;
+  media_url: string;
+  media_preview_url: string;
+  media_name: string;
+  latest_sender_role: string;
+  latest_sender_name: string;
+}
+
+const globalAdminState = globalThis as typeof globalThis & {
+  __pagepulseSupabaseAdmin?: SupabaseClient | null;
+  __pagepulseSupabaseAdminKey?: string;
+  __pagepulseSupabasePageCache?: Map<string, PageCacheEntry>;
+};
+
+const pageCache = (globalAdminState.__pagepulseSupabasePageCache ??= new Map());
+
+function getSupabaseAdminCredentials(): { url: string; serviceRoleKey: string } | null {
+  const url = (
+    process.env['SUPABASE_URL'] ||
+    process.env['VITE_SUPABASE_URL'] ||
+    ''
+  ).trim();
+  const serviceRoleKey = (process.env['SUPABASE_SERVICE_ROLE_KEY'] || '').trim();
+  if (!url || !serviceRoleKey || !/^https?:\/\//i.test(url)) {
+    return null;
+  }
+  return { url, serviceRoleKey };
+}
+
+export function isSupabaseAdminConfigured(): boolean {
+  return getSupabaseAdminCredentials() !== null;
+}
+
+function getSupabaseAdmin(): SupabaseClient | null {
+  const creds = getSupabaseAdminCredentials();
+  if (!creds) return null;
+
+  const cacheKey = `${creds.url}|${creds.serviceRoleKey.slice(0, 8)}`;
+  if (globalAdminState.__pagepulseSupabaseAdmin && globalAdminState.__pagepulseSupabaseAdminKey === cacheKey) {
+    return globalAdminState.__pagepulseSupabaseAdmin;
+  }
+
+  const client = createClient(creds.url, creds.serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+  globalAdminState.__pagepulseSupabaseAdmin = client;
+  globalAdminState.__pagepulseSupabaseAdminKey = cacheKey;
+  return client;
+}
+
+export async function verifySupabaseAccessToken(
+  authorizationHeader: string | undefined,
+): Promise<{ uid: string; emailVerified: boolean; email: string } | null> {
+  if (!authorizationHeader || !authorizationHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authorizationHeader.slice('Bearer '.length).trim();
+  if (!token || token.length > 8192) {
+    return null;
+  }
+
+  const admin = getSupabaseAdmin();
+  if (admin) {
+    try {
+      const { data, error } = await admin.auth.getUser(token);
+      if (error || !data.user) return null;
+      const meta = (data.user.user_metadata || {}) as Record<string, unknown>;
+      return {
+        uid: data.user.id,
+        emailVerified: Boolean(data.user.email_confirmed_at || meta['email_verified'] === true),
+        email: (data.user.email || '').toLowerCase(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Fallback verification via Supabase Auth REST using anon key when service role key is not set
+  const url = (process.env['SUPABASE_URL'] || process.env['VITE_SUPABASE_URL'] || '').trim();
+  const anonKey = (process.env['VITE_SUPABASE_ANON_KEY'] || '').trim();
+  if (!url || !anonKey) return null;
+  try {
+    const resp = await fetch(`${url.replace(/\/$/, '')}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${token}`,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      id?: unknown;
+      email?: unknown;
+      email_confirmed_at?: unknown;
+      user_metadata?: Record<string, unknown>;
+    };
+    if (typeof data.id !== 'string' || !data.id) return null;
+    return {
+      uid: data.id,
+      emailVerified: Boolean(
+        data.email_confirmed_at || data.user_metadata?.['email_verified'] === true,
+      ),
+      email: typeof data.email === 'string' ? data.email.toLowerCase() : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, maxLen);
+}
+
+function sanitizeHttpsUrl(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return trimmed.slice(0, maxLen);
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return '';
+}
+
+function sanitizeMediaType(
+  value: unknown,
+): '' | 'image' | 'video' | 'audio' | 'sticker' | 'file' {
+  return value === 'image' ||
+    value === 'video' ||
+    value === 'audio' ||
+    value === 'sticker' ||
+    value === 'file'
+    ? value
+    : '';
+}
+
+function isSameMediaUrl(a?: string, b?: string): boolean {
+  const sA = a || '';
+  const sB = b || '';
+  if (sA === sB) return true;
+  if (!sA || !sB) return false;
+  try {
+    const uA = new URL(sA);
+    const uB = new URL(sB);
+    return uA.origin === uB.origin && uA.pathname === uB.pathname;
+  } catch {
+    return false;
+  }
+}
+
+function isGenericActorName(name?: string): boolean {
+  const trimmed = (name || '').trim();
+  return (
+    !trimmed ||
+    trimmed === 'អតិថិជន Messenger' ||
+    trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
+    trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
+    trimmed === 'អតិថិជនថ្មី'
+  );
+}
+
+function buildInteractionId(pageId: string, externalId: string): string {
+  return `${pageId}_${externalId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+function toLocalDateKey(iso: string): string {
+  const ms = Date.parse(iso);
+  const safeMs = Number.isNaN(ms) ? Date.now() : ms;
+  const rawOffset = Number(process.env['APP_TZ_OFFSET_MINUTES']);
+  const tzOffsetMinutes = Number.isFinite(rawOffset) ? rawOffset : DEFAULT_TZ_OFFSET_MINUTES;
+  const d = new Date(safeMs - tzOffsetMinutes * 60 * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    d.getUTCDate(),
+  ).padStart(2, '0')}`;
+}
+
+async function getActivePagesByFbId(
+  admin: SupabaseClient,
+  fbPageId: string,
+): Promise<AdminCachedPage[]> {
+  const cached = pageCache.get(fbPageId);
+  if (cached && Date.now() - cached.fetchedAtMs < PAGES_CACHE_TTL_MS) {
+    return cached.pages;
+  }
+
+  const { data, error } = await admin
+    .from('pages')
+    .select('id, owner_id, fb_page_id, name, is_active, auto_sync_enabled')
+    .eq('fb_page_id', fbPageId);
+
+  if (error) {
+    console.error('[supabaseAdmin] Failed to load active pages:', error.message);
+    return [];
+  }
+
+  const pages: AdminCachedPage[] = [];
+  for (const row of (data || []) as Array<Record<string, unknown>>) {
+    if (row['is_active'] === false || row['auto_sync_enabled'] === false) continue;
+    const id = typeof row['id'] === 'string' ? row['id'] : '';
+    const ownerId = typeof row['owner_id'] === 'string' ? row['owner_id'] : '';
+    if (!id || !ownerId) continue;
+    pages.push({
+      id,
+      ownerId,
+      fbPageId,
+      name: sanitizeText(row['name'], 80) || 'Facebook Page',
+    });
+  }
+
+  pageCache.set(fbPageId, { fetchedAtMs: Date.now(), pages });
+  return pages;
+}
+
+export function webhookEventKey(
+  ev: Pick<WebhookRealtimeEvent, 'fbPageId' | 'externalId' | 'occurredAt'>,
+): string {
+  return `${ev.fbPageId}|${ev.externalId}|${ev.occurredAt}`;
+}
+
+export async function persistWebhookEventsToSupabase(
+  events: WebhookRealtimeEvent[],
+): Promise<{ savedCount: number; savedEventKeys: Set<string>; failedCount: number }> {
+  const savedEventKeys = new Set<string>();
+  const chatEvents = events.filter((ev) => ev.interactionType === 'chat' && ev.fbPageId);
+  if (chatEvents.length === 0) {
+    return { savedCount: 0, savedEventKeys, failedCount: 0 };
+  }
+
+  const admin = getSupabaseAdmin();
+  if (!admin) {
+    return { savedCount: 0, savedEventKeys, failedCount: 0 };
+  }
+
+  let savedCount = 0;
+  let failedCount = 0;
+
+  for (const ev of chatEvents) {
+    try {
+      const targetPages = await getActivePagesByFbId(admin, ev.fbPageId);
+      if (targetPages.length === 0) continue;
+
+      const rawExternalId = ev.externalId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+      if (!rawExternalId || !ID_PATTERN.test(rawExternalId)) continue;
+
+      const actorId = (ev.actorId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      const occurredAt = sanitizeText(ev.occurredAt || new Date().toISOString(), 40);
+      const isReply = Boolean(ev.isReply);
+      const msgText = sanitizeText(ev.message || '', 300);
+      const replyText = sanitizeText(ev.replyMessage || ev.message || '', 300);
+      const mediaType = sanitizeMediaType(ev.mediaType);
+      const mediaUrl = sanitizeHttpsUrl(ev.mediaUrl, 2000);
+      const permalinkUrl = sanitizeText(ev.permalinkUrl || '', 300);
+
+      let handledAnyPage = false;
+
+      for (const page of targetPages) {
+        const directId = buildInteractionId(page.id, rawExternalId);
+        let existing: ExistingInteractionRow | null = null;
+
+        // Check by direct ID first
+        const { data: directData } = await admin
+          .from('page_interactions')
+          .select('*')
+          .eq('id', directId)
+          .maybeSingle();
+
+        if (directData) {
+          existing = directData as ExistingInteractionRow;
+        }
+
+        // Prefer existing canonical non-chat_psid_ real-named thread for same (page_id, actor_id)
+        if (actorId && (!existing || isGenericActorName(existing.actor_name))) {
+          const { data: actorRows } = await admin
+            .from('page_interactions')
+            .select('*')
+            .eq('page_id', page.id)
+            .eq('actor_id', actorId)
+            .eq('interaction_type', 'chat')
+            .limit(10);
+
+          let bestScore = -1;
+          let bestOccurred = '';
+          for (const candidate of (actorRows || []) as ExistingInteractionRow[]) {
+            const score =
+              (!isGenericActorName(candidate.actor_name) ? 2 : 0) +
+              (!candidate.external_id.startsWith('chat_psid_') ? 1 : 0);
+            if (
+              !existing ||
+              score > bestScore ||
+              (score === bestScore && (candidate.occurred_at || '') > bestOccurred)
+            ) {
+              existing = candidate;
+              bestScore = score;
+              bestOccurred = candidate.occurred_at || '';
+            }
+          }
+        }
+
+        const resolvedActorName = !isGenericActorName(existing?.actor_name)
+          ? (existing!.actor_name || '').trim().slice(0, 120)
+          : !isGenericActorName(ev.actorName)
+            ? sanitizeText(ev.actorName, 120)
+            : 'អតិថិជន Messenger';
+
+        const existingIsNewerReply =
+          !isReply && Boolean(existing?.replied_at && existing.replied_at > occurredAt);
+
+        const nextMessage = isReply
+          ? existing?.message || msgText
+          : msgText || existing?.message || '';
+        const nextOccurredAt = isReply
+          ? existing?.occurred_at || occurredAt
+          : occurredAt;
+        const nextPermalink = permalinkUrl || existing?.permalink_url || '';
+        const nextResponderId = isReply
+          ? (ev.responderId || ev.fbPageId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+          : existing?.responder_id || '';
+        const nextResponderName = isReply
+          ? sanitizeText(ev.responderName || 'Page', 120)
+          : existing?.responder_name || '';
+        const nextReplyMessage = isReply ? replyText : existing?.reply_message || '';
+        const nextRepliedAt = isReply
+          ? sanitizeText(ev.repliedAt || occurredAt, 40)
+          : existing?.replied_at || '';
+        const nextMediaType = mediaType || sanitizeMediaType(existing?.media_type);
+        const nextMediaUrl = mediaUrl || existing?.media_url || '';
+        const nextLatestSenderRole: 'customer' | 'responder' =
+          isReply || existingIsNewerReply ? 'responder' : 'customer';
+        const nextLatestSenderName = isReply
+          ? sanitizeText(ev.responderName || 'Page', 120)
+          : existingIsNewerReply
+            ? existing?.latest_sender_name || existing?.responder_name || 'Page'
+            : resolvedActorName;
+
+        if (existing) {
+          const unchanged =
+            existing.actor_name === resolvedActorName &&
+            (existing.actor_id || '') === (actorId || existing.actor_id || '') &&
+            (existing.message || '') === nextMessage &&
+            (existing.occurred_at || '') === nextOccurredAt &&
+            (existing.permalink_url || '') === nextPermalink &&
+            existing.page_name === page.name &&
+            (existing.responder_id || '') === nextResponderId &&
+            (existing.responder_name || '') === nextResponderName &&
+            (existing.reply_message || '') === nextReplyMessage &&
+            (existing.replied_at || '') === nextRepliedAt &&
+            sanitizeMediaType(existing.media_type) === nextMediaType &&
+            isSameMediaUrl(existing.media_url, nextMediaUrl) &&
+            (existing.latest_sender_role || '') === nextLatestSenderRole &&
+            (existing.latest_sender_name || '') === nextLatestSenderName;
+
+          if (unchanged) {
+            handledAnyPage = true;
+            continue;
+          }
+
+          const { error: updateErr } = await admin
+            .from('page_interactions')
+            .update({
+              actor_id: actorId || existing.actor_id || '',
+              actor_name: resolvedActorName,
+              message: nextMessage,
+              occurred_at: nextOccurredAt,
+              permalink_url: nextPermalink,
+              page_name: page.name,
+              responder_id: nextResponderId,
+              responder_name: nextResponderName,
+              reply_message: nextReplyMessage,
+              replied_at: nextRepliedAt,
+              media_type: nextMediaType,
+              media_url: nextMediaUrl,
+              latest_sender_role: nextLatestSenderRole,
+              latest_sender_name: nextLatestSenderName,
+            })
+            .eq('id', existing.id);
+
+          if (updateErr) throw new Error(updateErr.message);
+        } else {
+          const dateKey = DATE_PATTERN.test(toLocalDateKey(occurredAt))
+            ? toLocalDateKey(occurredAt)
+            : toLocalDateKey(new Date().toISOString());
+
+          const { error: insertErr } = await admin.from('page_interactions').upsert(
+            {
+              id: directId,
+              owner_id: page.ownerId,
+              page_id: page.id,
+              fb_page_id: page.fbPageId.slice(0, 64),
+              page_name: page.name,
+              interaction_type: 'chat',
+              external_id: rawExternalId,
+              actor_id: actorId,
+              actor_name: resolvedActorName,
+              message: nextMessage,
+              date: dateKey,
+              occurred_at: nextOccurredAt,
+              permalink_url: nextPermalink,
+              responder_id: nextResponderId,
+              responder_name: nextResponderName,
+              reply_message: nextReplyMessage,
+              replied_at: nextRepliedAt,
+              reply_to_name: '',
+              media_type: nextMediaType,
+              media_url: nextMediaUrl,
+              media_preview_url: '',
+              media_name: '',
+              latest_sender_role: nextLatestSenderRole,
+              latest_sender_name: nextLatestSenderName,
+            },
+            { onConflict: 'id' },
+          );
+
+          if (insertErr) throw new Error(insertErr.message);
+        }
+
+        savedCount += 1;
+        handledAnyPage = true;
+      }
+
+      if (handledAnyPage) {
+        savedEventKeys.add(webhookEventKey(ev));
+      }
+    } catch (err) {
+      failedCount += 1;
+      console.error(
+        `[supabaseAdmin] Failed to persist webhook event for page ${ev.fbPageId}:`,
+        err instanceof Error ? err.message : 'Unknown error',
+      );
+    }
+  }
+
+  return { savedCount, savedEventKeys, failedCount };
+}

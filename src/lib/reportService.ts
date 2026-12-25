@@ -1,22 +1,4 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocFromServer,
-  getDocs,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-  type DocumentData,
-  type Unsubscribe,
-} from 'firebase/firestore';
-import { db } from './firebase';
+import { requireSupabase, supabase } from './supabase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 import {
   clampInt,
@@ -39,55 +21,234 @@ import {
 } from '../types/report';
 import type { SyncedPageInteraction, SyncedPageMetric } from './facebookApi';
 
-const PAGES_COLLECTION = 'pages';
-const REPORTS_COLLECTION = 'dailyReports';
-const INTERACTIONS_COLLECTION = 'pageInteractions';
-const MISSED_SLA_COLLECTION = 'missedSlaAlerts';
-const CHAT_BOTS_COLLECTION = 'chatBots';
+export type Unsubscribe = () => void;
 
-export function subscribePages(
-  uid: string,
-  onData: (pages: FacebookPage[]) => void,
-  onError: (err: Error) => void,
-): Unsubscribe {
-  const q = query(
-    collection(db, PAGES_COLLECTION),
-    where('ownerId', '==', uid),
-    limit(100),
-  );
+const PAGES_TABLE = 'pages';
+const REPORTS_TABLE = 'daily_reports';
+const INTERACTIONS_TABLE = 'page_interactions';
+const MISSED_SLA_TABLE = 'missed_sla_alerts';
+const CHAT_BOTS_TABLE = 'chat_bots';
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: FacebookPage[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          id: docSnap.id,
-          ownerId: String(d.ownerId ?? ''),
-          name: String(d.name ?? ''),
-          category: String(d.category ?? ''),
-          pageHandle: String(d.pageHandle ?? ''),
-          fbPageId: String(d.fbPageId ?? ''),
-          autoSyncEnabled: Boolean(d.autoSyncEnabled ?? false),
-          lastSyncedAt: String(d.lastSyncedAt ?? ''),
-          dailyChatTarget: Number(d.dailyChatTarget ?? 0),
-          dailyCommentTarget: Number(d.dailyCommentTarget ?? 0),
-          isActive: Boolean(d.isActive ?? true),
-          createdAt: d.createdAt ?? null,
-          updatedAt: d.updatedAt ?? null,
-        };
-      });
-      items.sort((a, b) => a.name.localeCompare(b.name, 'km'));
-      onData(items);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, PAGES_COLLECTION);
-      } catch (wrapped) {
-        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-      }
-    },
+function generateRecordId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+      : `${Date.now()}${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+function getLimitForRangeDays(rangeDays: number): number {
+  if (rangeDays <= 1) return 1000;
+  if (rangeDays <= 7) return 2000;
+  return 4000;
+}
+
+function getReportLimitForRangeDays(rangeDays: number): number {
+  if (rangeDays <= 1) return 200;
+  if (rangeDays <= 7) return 500;
+  return 1500;
+}
+
+function mapPageRow(d: Record<string, unknown>): FacebookPage {
+  return {
+    id: String(d['id'] ?? ''),
+    ownerId: String(d['owner_id'] ?? ''),
+    name: String(d['name'] ?? ''),
+    category: String(d['category'] ?? ''),
+    pageHandle: String(d['page_handle'] ?? ''),
+    fbPageId: String(d['fb_page_id'] ?? ''),
+    autoSyncEnabled: Boolean(d['auto_sync_enabled'] ?? false),
+    lastSyncedAt: String(d['last_synced_at'] ?? ''),
+    dailyChatTarget: Number(d['daily_chat_target'] ?? 0),
+    dailyCommentTarget: Number(d['daily_comment_target'] ?? 0),
+    isActive: Boolean(d['is_active'] ?? true),
+    createdAt: (d['created_at'] as string | null) ?? null,
+    updatedAt: (d['updated_at'] as string | null) ?? null,
+  };
+}
+
+function mapDailyReportRow(d: Record<string, unknown>): DailyReport {
+  return {
+    id: String(d['id'] ?? ''),
+    ownerId: String(d['owner_id'] ?? ''),
+    pageId: String(d['page_id'] ?? ''),
+    pageName: String(d['page_name'] ?? ''),
+    date: String(d['date'] ?? ''),
+    chatCount: Number(d['chat_count'] ?? 0),
+    commentCount: Number(d['comment_count'] ?? 0),
+    note: String(d['note'] ?? ''),
+    syncSource: d['sync_source'] === 'facebook' ? 'facebook' : 'manual',
+    createdAt: (d['created_at'] as string | null) ?? null,
+    updatedAt: (d['updated_at'] as string | null) ?? null,
+  };
+}
+
+function sanitizeMediaType(val?: string): InteractionMediaType {
+  return val === 'image' || val === 'video' || val === 'audio' || val === 'sticker' || val === 'file'
+    ? val
+    : '';
+}
+
+function sanitizeSenderRole(val?: string): InteractionSenderRole {
+  return val === 'customer' || val === 'responder' ? val : '';
+}
+
+function sanitizeHttpsUrl(val: string | undefined, maxLen: number): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return trimmed.slice(0, maxLen);
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+  return '';
+}
+
+function isSameMediaUrl(a?: string, b?: string): boolean {
+  const sA = a || '';
+  const sB = b || '';
+  if (sA === sB) return true;
+  if (!sA || !sB) return false;
+  try {
+    const uA = new URL(sA);
+    const uB = new URL(sB);
+    return uA.origin === uB.origin && uA.pathname === uB.pathname;
+  } catch {
+    return false;
+  }
+}
+
+function isGenericActorName(name?: string): boolean {
+  const trimmed = (name || '').trim();
+  return (
+    !trimmed ||
+    trimmed === 'អតិថិជន Messenger' ||
+    trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
+    trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
+    trimmed === 'អតិថិជនថ្មី'
   );
+}
+
+function mapPageInteractionRow(d: Record<string, unknown>): PageInteraction {
+  return {
+    id: String(d['id'] ?? ''),
+    ownerId: String(d['owner_id'] ?? ''),
+    pageId: String(d['page_id'] ?? ''),
+    fbPageId: String(d['fb_page_id'] ?? ''),
+    pageName: String(d['page_name'] ?? ''),
+    interactionType: d['interaction_type'] === 'chat' ? 'chat' : 'comment',
+    externalId: String(d['external_id'] ?? ''),
+    actorId: String(d['actor_id'] ?? ''),
+    actorName: String(d['actor_name'] ?? ''),
+    message: String(d['message'] ?? ''),
+    date: String(d['date'] ?? ''),
+    occurredAt: String(d['occurred_at'] ?? ''),
+    permalinkUrl: String(d['permalink_url'] ?? ''),
+    responderId: String(d['responder_id'] ?? ''),
+    responderName: String(d['responder_name'] ?? ''),
+    replyMessage: String(d['reply_message'] ?? ''),
+    repliedAt: String(d['replied_at'] ?? ''),
+    replyToName: String(d['reply_to_name'] ?? ''),
+    mediaType: sanitizeMediaType(typeof d['media_type'] === 'string' ? d['media_type'] : ''),
+    mediaUrl: String(d['media_url'] ?? ''),
+    mediaPreviewUrl: String(d['media_preview_url'] ?? ''),
+    mediaName: String(d['media_name'] ?? ''),
+    latestSenderRole: sanitizeSenderRole(
+      typeof d['latest_sender_role'] === 'string' ? d['latest_sender_role'] : '',
+    ),
+    latestSenderName: String(d['latest_sender_name'] ?? ''),
+    createdAt: (d['created_at'] as string | null) ?? null,
+    updatedAt: (d['updated_at'] as string | null) ?? null,
+  };
+}
+
+function mapMissedSlaRow(d: Record<string, unknown>): MissedSlaAlert {
+  return {
+    id: String(d['id'] ?? ''),
+    ownerId: String(d['owner_id'] ?? ''),
+    pageId: String(d['page_id'] ?? ''),
+    fbPageId: String(d['fb_page_id'] ?? ''),
+    pageName: String(d['page_name'] ?? ''),
+    interactionId: String(d['interaction_id'] ?? ''),
+    interactionType: d['interaction_type'] === 'chat' ? 'chat' : 'comment',
+    externalId: String(d['external_id'] ?? ''),
+    actorId: String(d['actor_id'] ?? ''),
+    actorName: String(d['actor_name'] ?? ''),
+    message: String(d['message'] ?? ''),
+    date: String(d['date'] ?? ''),
+    occurredAt: String(d['occurred_at'] ?? ''),
+    detectedOverdueAt: String(d['detected_overdue_at'] ?? ''),
+    responderId: String(d['responder_id'] ?? ''),
+    responderName: String(d['responder_name'] ?? ''),
+    replyMessage: String(d['reply_message'] ?? ''),
+    repliedAt: String(d['replied_at'] ?? ''),
+    status: d['status'] === 'replied_late' ? 'replied_late' : 'unreplied',
+    durationMs: Number(d['duration_ms'] ?? 0),
+    permalinkUrl: String(d['permalink_url'] ?? ''),
+    createdAt: (d['created_at'] as string | null) ?? null,
+    updatedAt: (d['updated_at'] as string | null) ?? null,
+  };
+}
+
+function mapChatBotRow(d: Record<string, unknown>): ChatBot {
+  const rawSteps = Array.isArray(d['steps']) ? (d['steps'] as Array<Record<string, unknown>>) : [];
+  const steps: ChatBotStep[] = rawSteps.slice(0, SCHEMA_LIMITS.BOT_MAX_STEPS).map((s, idx) => ({
+    id: String(s?.['id'] ?? `step_${idx}`),
+    type: s?.['type'] === 'image' || s?.['type'] === 'audio' || s?.['type'] === 'video' ? s['type'] : 'text',
+    delaySeconds: clampInt(Number(s?.['delaySeconds'] ?? 0), 0, SCHEMA_LIMITS.BOT_STEP_DELAY_MAX),
+    text: String(s?.['text'] ?? ''),
+    dataUrl: String(s?.['dataUrl'] ?? ''),
+    url: String(s?.['url'] ?? ''),
+    name: String(s?.['name'] ?? ''),
+  }));
+  return {
+    id: String(d['id'] ?? ''),
+    ownerId: String(d['owner_id'] ?? ''),
+    pageId: String(d['page_id'] ?? ''),
+    pageName: String(d['page_name'] ?? ''),
+    title: String(d['title'] ?? ''),
+    category: String(d['category'] ?? ''),
+    emoji: String(d['emoji'] ?? ''),
+    text: String(d['text'] ?? ''),
+    imageDataUrl: String(d['image_data_url'] ?? ''),
+    imageUrl: String(d['image_url'] ?? ''),
+    audioDataUrl: String(d['audio_data_url'] ?? ''),
+    audioUrl: String(d['audio_url'] ?? ''),
+    audioName: String(d['audio_name'] ?? ''),
+    videoUrl: String(d['video_url'] ?? ''),
+    videoName: String(d['video_name'] ?? ''),
+    steps,
+    sortOrder: Number(d['sort_order'] ?? 0),
+    isActive: Boolean(d['is_active'] ?? true),
+    createdAt: (d['created_at'] as string | null) ?? null,
+    updatedAt: (d['updated_at'] as string | null) ?? null,
+  };
+}
+
+function sortDailyReports(items: DailyReport[]): DailyReport[] {
+  return items.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return a.pageName.localeCompare(b.pageName, 'km');
+  });
+}
+
+function sortPageInteractions(items: PageInteraction[]): PageInteraction[] {
+  return items.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    const aTime = a.repliedAt && a.repliedAt > a.occurredAt ? a.repliedAt : a.occurredAt;
+    const bTime = b.repliedAt && b.repliedAt > b.occurredAt ? b.repliedAt : b.occurredAt;
+    return bTime.localeCompare(aTime);
+  });
+}
+
+function sortMissedSlaAlerts(items: MissedSlaAlert[]): MissedSlaAlert[] {
+  return items.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return (b.occurredAt || '').localeCompare(a.occurredAt || '');
+  });
 }
 
 export interface DateWindowOptions {
@@ -95,44 +256,73 @@ export interface DateWindowOptions {
   rangeDays: number;
 }
 
-function getLimitForRangeDays(rangeDays: number): number {
-  if (rangeDays <= 1) return 250;
-  if (rangeDays <= 7) return 500;
-  if (rangeDays <= 14) return 750;
-  return 1000;
-}
-
-function getReportLimitForRangeDays(rangeDays: number): number {
-  if (rangeDays <= 1) return 100;
-  if (rangeDays <= 7) return 200;
-  if (rangeDays <= 14) return 350;
-  return 500;
-}
-
-function mapDailyReportDoc(id: string, d: DocumentData): DailyReport {
-  const rawSource = d.syncSource === 'facebook' ? 'facebook' : 'manual';
+function createDebouncedRefetch(fn: () => Promise<void>, waitMs = 200) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
   return {
-    id,
-    ownerId: String(d.ownerId ?? ''),
-    pageId: String(d.pageId ?? ''),
-    pageName: String(d.pageName ?? ''),
-    date: String(d.date ?? ''),
-    chatCount: Number(d.chatCount ?? 0),
-    commentCount: Number(d.commentCount ?? 0),
-    note: String(d.note ?? ''),
-    syncSource: rawSource,
-    createdAt: d.createdAt ?? null,
-    updatedAt: d.updatedAt ?? null,
+    trigger() {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void fn();
+      }, waitMs);
+    },
+    cancel() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
   };
 }
 
-function sortDailyReports(items: DailyReport[]): DailyReport[] {
-  items.sort((a, b) => {
-    const dateCmp = b.date.localeCompare(a.date);
-    if (dateCmp !== 0) return dateCmp;
-    return a.pageName.localeCompare(b.pageName, 'km');
-  });
-  return items;
+export function subscribePages(
+  uid: string,
+  onData: (pages: FacebookPage[]) => void,
+  onError: (err: Error) => void,
+): Unsubscribe {
+  if (!supabase) {
+    onData([]);
+    return () => {};
+  }
+
+  let active = true;
+  const load = async () => {
+    const { data, error } = await supabase!
+      .from(PAGES_TABLE)
+      .select('*')
+      .eq('owner_id', uid)
+      .limit(200);
+    if (!active) return;
+    if (error) {
+      try {
+        handleFirestoreError(error, OperationType.LIST, PAGES_TABLE);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+      return;
+    }
+    const items = ((data || []) as Array<Record<string, unknown>>).map(mapPageRow);
+    items.sort((a, b) => a.name.localeCompare(b.name, 'km'));
+    onData(items);
+  };
+
+  const debounced = createDebouncedRefetch(load);
+  void load();
+
+  const channel = supabase
+    .channel(`pages_${uid}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: PAGES_TABLE, filter: `owner_id=eq.${uid}` },
+      () => debounced.trigger(),
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    debounced.cancel();
+    void supabase!.removeChannel(channel);
+  };
 }
 
 export function subscribeDailyReports(
@@ -141,170 +331,51 @@ export function subscribeDailyReports(
   onData: (reports: DailyReport[]) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const maxDocs = getReportLimitForRangeDays(options.rangeDays);
-  const indexedQuery = query(
-    collection(db, REPORTS_COLLECTION),
-    where('ownerId', '==', uid),
-    where('date', '>=', options.minDate),
-    limit(maxDocs),
-  );
+  if (!supabase) {
+    onData([]);
+    return () => {};
+  }
 
   let active = true;
-  let fallbackUnsub: Unsubscribe | null = null;
-
-  const primaryUnsub = onSnapshot(
-    indexedQuery,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) =>
-        mapDailyReportDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
-      );
-      onData(sortDailyReports(items));
-    },
-    (error) => {
-      if (isMissingIndexError(error) && active) {
-        console.warn(
-          '[Firestore] Missing composite index (ownerId, date) on dailyReports; falling back to single-field query until index is created.',
-          error,
-        );
-        const fallbackQuery = query(
-          collection(db, REPORTS_COLLECTION),
-          where('ownerId', '==', uid),
-          limit(500),
-        );
-        fallbackUnsub = onSnapshot(
-          fallbackQuery,
-          (snapshot) => {
-            const items = snapshot.docs
-              .map((docSnap) =>
-                mapDailyReportDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
-              )
-              .filter((item) => !item.date || item.date >= options.minDate);
-            onData(sortDailyReports(items));
-          },
-          (fallbackError) => {
-            try {
-              handleFirestoreError(fallbackError, OperationType.LIST, REPORTS_COLLECTION);
-            } catch (wrapped) {
-              onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-            }
-          },
-        );
-        return;
-      }
+  const maxDocs = getReportLimitForRangeDays(options.rangeDays);
+  const load = async () => {
+    const { data, error } = await supabase!
+      .from(REPORTS_TABLE)
+      .select('*')
+      .eq('owner_id', uid)
+      .gte('date', options.minDate)
+      .order('date', { ascending: false })
+      .limit(maxDocs);
+    if (!active) return;
+    if (error) {
       try {
-        handleFirestoreError(error, OperationType.LIST, REPORTS_COLLECTION);
+        handleFirestoreError(error, OperationType.LIST, REPORTS_TABLE);
       } catch (wrapped) {
         onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
       }
-    },
-  );
+      return;
+    }
+    const items = ((data || []) as Array<Record<string, unknown>>).map(mapDailyReportRow);
+    onData(sortDailyReports(items));
+  };
+
+  const debounced = createDebouncedRefetch(load);
+  void load();
+
+  const channel = supabase
+    .channel(`reports_${uid}_${options.minDate}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: REPORTS_TABLE, filter: `owner_id=eq.${uid}` },
+      () => debounced.trigger(),
+    )
+    .subscribe();
 
   return () => {
     active = false;
-    primaryUnsub();
-    if (fallbackUnsub) fallbackUnsub();
+    debounced.cancel();
+    void supabase!.removeChannel(channel);
   };
-}
-
-function isMissingIndexError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const code = 'code' in error ? String((error as { code?: unknown }).code) : '';
-  const message = 'message' in error ? String((error as { message?: unknown }).message) : '';
-  return code === 'failed-precondition' || message.toLowerCase().includes('requires an index');
-}
-
-function mapPageInteractionDoc(id: string, d: DocumentData): PageInteraction {
-  const interactionType = d.interactionType === 'chat' ? 'chat' : 'comment';
-  return {
-    id,
-    ownerId: String(d.ownerId ?? ''),
-    pageId: String(d.pageId ?? ''),
-    fbPageId: String(d.fbPageId ?? ''),
-    pageName: String(d.pageName ?? ''),
-    interactionType,
-    externalId: String(d.externalId ?? ''),
-    actorId: String(d.actorId ?? ''),
-    actorName: String(d.actorName ?? ''),
-    message: String(d.message ?? ''),
-    date: String(d.date ?? ''),
-    occurredAt: String(d.occurredAt ?? ''),
-    permalinkUrl: String(d.permalinkUrl ?? ''),
-    responderId: String(d.responderId ?? ''),
-    responderName: String(d.responderName ?? ''),
-    replyMessage: String(d.replyMessage ?? ''),
-    repliedAt: String(d.repliedAt ?? ''),
-    replyToName: String(d.replyToName ?? ''),
-    mediaType:
-      d.mediaType === 'image' ||
-      d.mediaType === 'video' ||
-      d.mediaType === 'audio' ||
-      d.mediaType === 'sticker' ||
-      d.mediaType === 'file'
-        ? d.mediaType
-        : '',
-    mediaUrl: String(d.mediaUrl ?? ''),
-    mediaPreviewUrl: String(d.mediaPreviewUrl ?? ''),
-    mediaName: String(d.mediaName ?? ''),
-    latestSenderRole:
-      d.latestSenderRole === 'customer' || d.latestSenderRole === 'responder'
-        ? d.latestSenderRole
-        : '',
-    latestSenderName: String(d.latestSenderName ?? ''),
-    createdAt: d.createdAt ?? null,
-    updatedAt: d.updatedAt ?? null,
-  };
-}
-
-function sortPageInteractions(items: PageInteraction[]): PageInteraction[] {
-  items.sort((a, b) => {
-    const aBase = a.occurredAt || a.date;
-    const aLatest = a.repliedAt && a.repliedAt > aBase ? a.repliedAt : aBase;
-    const bBase = b.occurredAt || b.date;
-    const bLatest = b.repliedAt && b.repliedAt > bBase ? b.repliedAt : bBase;
-    const timeCmp = bLatest.localeCompare(aLatest);
-    if (timeCmp !== 0) return timeCmp;
-    return a.actorName.localeCompare(b.actorName, 'km');
-  });
-  return items;
-}
-
-function mapMissedSlaAlertDoc(id: string, d: DocumentData): MissedSlaAlert {
-  const interactionType = d.interactionType === 'chat' ? 'chat' : 'comment';
-  const status: MissedSlaStatus = d.status === 'replied_late' ? 'replied_late' : 'unreplied';
-  return {
-    id,
-    ownerId: String(d.ownerId ?? ''),
-    pageId: String(d.pageId ?? ''),
-    fbPageId: String(d.fbPageId ?? ''),
-    pageName: String(d.pageName ?? ''),
-    interactionId: String(d.interactionId ?? ''),
-    interactionType,
-    externalId: String(d.externalId ?? ''),
-    actorId: String(d.actorId ?? ''),
-    actorName: String(d.actorName ?? ''),
-    message: String(d.message ?? ''),
-    date: String(d.date ?? ''),
-    occurredAt: String(d.occurredAt ?? ''),
-    detectedOverdueAt: String(d.detectedOverdueAt ?? ''),
-    responderId: String(d.responderId ?? ''),
-    responderName: String(d.responderName ?? ''),
-    replyMessage: String(d.replyMessage ?? ''),
-    repliedAt: String(d.repliedAt ?? ''),
-    status,
-    durationMs: Number(d.durationMs ?? 0),
-    permalinkUrl: String(d.permalinkUrl ?? ''),
-    createdAt: d.createdAt ?? null,
-    updatedAt: d.updatedAt ?? null,
-  };
-}
-
-function sortMissedSlaAlerts(items: MissedSlaAlert[]): MissedSlaAlert[] {
-  items.sort((a, b) => {
-    const aTime = a.detectedOverdueAt || a.occurredAt || a.date;
-    const bTime = b.detectedOverdueAt || b.occurredAt || b.date;
-    return bTime.localeCompare(aTime);
-  });
-  return items;
 }
 
 export function subscribePageInteractions(
@@ -313,68 +384,50 @@ export function subscribePageInteractions(
   onData: (interactions: PageInteraction[]) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const maxDocs = getLimitForRangeDays(options.rangeDays);
-  const indexedQuery = query(
-    collection(db, INTERACTIONS_COLLECTION),
-    where('ownerId', '==', uid),
-    where('date', '>=', options.minDate),
-    limit(maxDocs),
-  );
+  if (!supabase) {
+    onData([]);
+    return () => {};
+  }
 
   let active = true;
-  let fallbackUnsub: Unsubscribe | null = null;
-
-  const primaryUnsub = onSnapshot(
-    indexedQuery,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) =>
-        mapPageInteractionDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
-      );
-      onData(sortPageInteractions(items));
-    },
-    (error) => {
-      if (isMissingIndexError(error) && active) {
-        console.warn(
-          '[Firestore] Missing composite index (ownerId, date) on pageInteractions; falling back to single-field query until index is created.',
-          error,
-        );
-        const fallbackQuery = query(
-          collection(db, INTERACTIONS_COLLECTION),
-          where('ownerId', '==', uid),
-          limit(1000),
-        );
-        fallbackUnsub = onSnapshot(
-          fallbackQuery,
-          (snapshot) => {
-            const items = snapshot.docs
-              .map((docSnap) =>
-                mapPageInteractionDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
-              )
-              .filter((item) => !item.date || item.date >= options.minDate);
-            onData(sortPageInteractions(items));
-          },
-          (fallbackError) => {
-            try {
-              handleFirestoreError(fallbackError, OperationType.LIST, INTERACTIONS_COLLECTION);
-            } catch (wrapped) {
-              onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-            }
-          },
-        );
-        return;
-      }
+  const maxDocs = getLimitForRangeDays(options.rangeDays);
+  const load = async () => {
+    const { data, error } = await supabase!
+      .from(INTERACTIONS_TABLE)
+      .select('*')
+      .eq('owner_id', uid)
+      .gte('date', options.minDate)
+      .order('date', { ascending: false })
+      .limit(maxDocs);
+    if (!active) return;
+    if (error) {
       try {
-        handleFirestoreError(error, OperationType.LIST, INTERACTIONS_COLLECTION);
+        handleFirestoreError(error, OperationType.LIST, INTERACTIONS_TABLE);
       } catch (wrapped) {
         onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
       }
-    },
-  );
+      return;
+    }
+    const items = ((data || []) as Array<Record<string, unknown>>).map(mapPageInteractionRow);
+    onData(sortPageInteractions(items));
+  };
+
+  const debounced = createDebouncedRefetch(load, 150);
+  void load();
+
+  const channel = supabase
+    .channel(`interactions_${uid}_${options.minDate}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: INTERACTIONS_TABLE, filter: `owner_id=eq.${uid}` },
+      () => debounced.trigger(),
+    )
+    .subscribe();
 
   return () => {
     active = false;
-    primaryUnsub();
-    if (fallbackUnsub) fallbackUnsub();
+    debounced.cancel();
+    void supabase!.removeChannel(channel);
   };
 }
 
@@ -384,108 +437,76 @@ export function subscribeMissedSlaAlerts(
   onData: (alerts: MissedSlaAlert[]) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const maxDocs = getLimitForRangeDays(options.rangeDays);
-  const indexedQuery = query(
-    collection(db, MISSED_SLA_COLLECTION),
-    where('ownerId', '==', uid),
-    where('date', '>=', options.minDate),
-    limit(maxDocs),
-  );
+  if (!supabase) {
+    onData([]);
+    return () => {};
+  }
 
   let active = true;
-  let fallbackUnsub: Unsubscribe | null = null;
-
-  const primaryUnsub = onSnapshot(
-    indexedQuery,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) =>
-        mapMissedSlaAlertDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
-      );
-      onData(sortMissedSlaAlerts(items));
-    },
-    (error) => {
-      if (isMissingIndexError(error) && active) {
-        console.warn(
-          '[Firestore] Missing composite index (ownerId, date) on missedSlaAlerts; falling back to single-field query until index is created.',
-          error,
-        );
-        const fallbackQuery = query(
-          collection(db, MISSED_SLA_COLLECTION),
-          where('ownerId', '==', uid),
-          limit(1000),
-        );
-        fallbackUnsub = onSnapshot(
-          fallbackQuery,
-          (snapshot) => {
-            const items = snapshot.docs
-              .map((docSnap) =>
-                mapMissedSlaAlertDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
-              )
-              .filter((item) => !item.date || item.date >= options.minDate);
-            onData(sortMissedSlaAlerts(items));
-          },
-          (fallbackError) => {
-            try {
-              handleFirestoreError(fallbackError, OperationType.LIST, MISSED_SLA_COLLECTION);
-            } catch (wrapped) {
-              onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-            }
-          },
-        );
-        return;
-      }
+  const maxDocs = getLimitForRangeDays(options.rangeDays);
+  const load = async () => {
+    const { data, error } = await supabase!
+      .from(MISSED_SLA_TABLE)
+      .select('*')
+      .eq('owner_id', uid)
+      .gte('date', options.minDate)
+      .order('date', { ascending: false })
+      .limit(maxDocs);
+    if (!active) return;
+    if (error) {
       try {
-        handleFirestoreError(error, OperationType.LIST, MISSED_SLA_COLLECTION);
+        handleFirestoreError(error, OperationType.LIST, MISSED_SLA_TABLE);
       } catch (wrapped) {
         onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
       }
-    },
-  );
+      return;
+    }
+    const items = ((data || []) as Array<Record<string, unknown>>).map(mapMissedSlaRow);
+    onData(sortMissedSlaAlerts(items));
+  };
+
+  const debounced = createDebouncedRefetch(load, 250);
+  void load();
+
+  const channel = supabase
+    .channel(`missed_sla_${uid}_${options.minDate}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: MISSED_SLA_TABLE, filter: `owner_id=eq.${uid}` },
+      () => debounced.trigger(),
+    )
+    .subscribe();
 
   return () => {
     active = false;
-    primaryUnsub();
-    if (fallbackUnsub) fallbackUnsub();
+    debounced.cancel();
+    void supabase!.removeChannel(channel);
   };
 }
 
 export async function createPage(uid: string, input: FacebookPageInput): Promise<string> {
-  const name = sanitizeText(input.name, SCHEMA_LIMITS.PAGE_NAME_MAX);
-  const category = sanitizeText(input.category, SCHEMA_LIMITS.CATEGORY_MAX);
-  const pageHandle = sanitizeText(input.pageHandle, SCHEMA_LIMITS.HANDLE_MAX);
-  const fbPageId = sanitizeText(input.fbPageId ?? '', SCHEMA_LIMITS.FB_PAGE_ID_MAX);
+  const sb = requireSupabase();
+  const id = generateRecordId('pg');
+  const fbPageId = (input.fbPageId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
 
-  if (name.length < SCHEMA_LIMITS.PAGE_NAME_MIN) {
-    throw new Error('សូមបញ្ចូលឈ្មោះ Page');
-  }
-  if (category.length < SCHEMA_LIMITS.CATEGORY_MIN) {
-    throw new Error('សូមជ្រើសរើសប្រភេទ Page');
-  }
-  if (!SCHEMA_LIMITS.FB_PAGE_ID_PATTERN.test(fbPageId)) {
-    throw new Error('លេខសម្គាល់ Facebook Page មិនត្រឹមត្រូវ');
-  }
+  const { error } = await sb.from(PAGES_TABLE).insert({
+    id,
+    owner_id: uid,
+    name: sanitizeText(input.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page',
+    category: sanitizeText(input.category, SCHEMA_LIMITS.CATEGORY_MAX) || 'ទូទៅ',
+    page_handle: sanitizeText(input.pageHandle, SCHEMA_LIMITS.HANDLE_MAX),
+    fb_page_id: fbPageId,
+    auto_sync_enabled: Boolean(fbPageId && input.autoSyncEnabled),
+    last_synced_at: '',
+    daily_chat_target: clampInt(input.dailyChatTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
+    daily_comment_target: clampInt(input.dailyCommentTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
+    is_active: Boolean(input.isActive),
+  });
 
-  const pageRef = doc(collection(db, PAGES_COLLECTION));
-  const payload = {
-    ownerId: uid,
-    name,
-    category,
-    pageHandle,
-    fbPageId,
-    autoSyncEnabled: Boolean(fbPageId && input.autoSyncEnabled),
-    dailyChatTarget: clampInt(input.dailyChatTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
-    dailyCommentTarget: clampInt(input.dailyCommentTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
-    isActive: Boolean(input.isActive),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  try {
-    await setDoc(pageRef, payload);
-    return pageRef.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${PAGES_COLLECTION}/${pageRef.id}`);
+  if (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${PAGES_TABLE}/${id}`);
   }
+  return id;
 }
 
 export async function updatePage(
@@ -494,165 +515,73 @@ export async function updatePage(
   previousName: string,
   input: FacebookPageInput,
 ): Promise<void> {
-  const name = sanitizeText(input.name, SCHEMA_LIMITS.PAGE_NAME_MAX);
-  const category = sanitizeText(input.category, SCHEMA_LIMITS.CATEGORY_MAX);
-  const pageHandle = sanitizeText(input.pageHandle, SCHEMA_LIMITS.HANDLE_MAX);
-  const fbPageId = sanitizeText(input.fbPageId ?? '', SCHEMA_LIMITS.FB_PAGE_ID_MAX);
+  const sb = requireSupabase();
+  const cleanName = sanitizeText(input.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
+  const fbPageId = (input.fbPageId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
 
-  if (name.length < SCHEMA_LIMITS.PAGE_NAME_MIN) {
-    throw new Error('សូមបញ្ចូលឈ្មោះ Page');
-  }
-  if (category.length < SCHEMA_LIMITS.CATEGORY_MIN) {
-    throw new Error('សូមជ្រើសរើសប្រភេទ Page');
-  }
-  if (!SCHEMA_LIMITS.FB_PAGE_ID_PATTERN.test(fbPageId)) {
-    throw new Error('លេខសម្គាល់ Facebook Page មិនត្រឹមត្រូវ');
+  const { error } = await sb
+    .from(PAGES_TABLE)
+    .update({
+      name: cleanName,
+      category: sanitizeText(input.category, SCHEMA_LIMITS.CATEGORY_MAX) || 'ទូទៅ',
+      page_handle: sanitizeText(input.pageHandle, SCHEMA_LIMITS.HANDLE_MAX),
+      fb_page_id: fbPageId,
+      auto_sync_enabled: Boolean(fbPageId && input.autoSyncEnabled),
+      daily_chat_target: clampInt(input.dailyChatTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
+      daily_comment_target: clampInt(input.dailyCommentTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
+      is_active: Boolean(input.isActive),
+    })
+    .eq('id', pageId);
+
+  if (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${PAGES_TABLE}/${pageId}`);
   }
 
-  const pageRef = doc(db, PAGES_COLLECTION, pageId);
-  try {
-    await updateDoc(pageRef, {
-      name,
-      category,
-      pageHandle,
-      fbPageId,
-      autoSyncEnabled: Boolean(fbPageId && input.autoSyncEnabled),
-      dailyChatTarget: clampInt(input.dailyChatTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
-      dailyCommentTarget: clampInt(input.dailyCommentTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
-      isActive: Boolean(input.isActive),
-      updatedAt: serverTimestamp(),
-    });
-
-    if (name !== previousName) {
-      const q = query(
-        collection(db, REPORTS_COLLECTION),
-        where('ownerId', '==', uid),
-        where('pageId', '==', pageId),
-        limit(200),
-      );
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        const batch = writeBatch(db);
-        snap.docs.forEach((d) => {
-          batch.update(d.ref, {
-            pageName: name,
-            updatedAt: serverTimestamp(),
-          });
-        });
-        await batch.commit();
-      }
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${PAGES_COLLECTION}/${pageId}`);
+  // Keep denormalized page_name in sync when renamed
+  if (uid && previousName && previousName !== cleanName) {
+    await Promise.allSettled([
+      sb.from(REPORTS_TABLE).update({ page_name: cleanName }).eq('owner_id', uid).eq('page_id', pageId),
+      sb.from(INTERACTIONS_TABLE).update({ page_name: cleanName }).eq('owner_id', uid).eq('page_id', pageId),
+      sb.from(MISSED_SLA_TABLE).update({ page_name: cleanName }).eq('owner_id', uid).eq('page_id', pageId),
+    ]);
   }
 }
 
 export async function togglePageActive(pageId: string, isActive: boolean): Promise<void> {
-  const pageRef = doc(db, PAGES_COLLECTION, pageId);
-  try {
-    await updateDoc(pageRef, {
-      isActive,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${PAGES_COLLECTION}/${pageId}`);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from(PAGES_TABLE).update({ is_active: isActive }).eq('id', pageId);
+  if (error) handleFirestoreError(error, OperationType.UPDATE, `${PAGES_TABLE}/${pageId}`);
 }
 
 export async function togglePageAutoSync(pageId: string, autoSyncEnabled: boolean): Promise<void> {
-  const pageRef = doc(db, PAGES_COLLECTION, pageId);
-  try {
-    await updateDoc(pageRef, {
-      autoSyncEnabled,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${PAGES_COLLECTION}/${pageId}`);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb
+    .from(PAGES_TABLE)
+    .update({ auto_sync_enabled: autoSyncEnabled })
+    .eq('id', pageId);
+  if (error) handleFirestoreError(error, OperationType.UPDATE, `${PAGES_TABLE}/${pageId}`);
 }
 
 export async function deletePageAndReports(uid: string, pageId: string): Promise<void> {
-  const pageRef = doc(db, PAGES_COLLECTION, pageId);
-  try {
-    const [reportsSnap, interactionsSnap, missedSnap] = await Promise.all([
-      getDocs(
-        query(
-          collection(db, REPORTS_COLLECTION),
-          where('ownerId', '==', uid),
-          where('pageId', '==', pageId),
-          limit(200),
-        ),
-      ),
-      getDocs(
-        query(
-          collection(db, INTERACTIONS_COLLECTION),
-          where('ownerId', '==', uid),
-          where('pageId', '==', pageId),
-          limit(250),
-        ),
-      ),
-      getDocs(
-        query(
-          collection(db, MISSED_SLA_COLLECTION),
-          where('ownerId', '==', uid),
-          where('pageId', '==', pageId),
-          limit(250),
-        ),
-      ),
-    ]);
-
-    const batch = writeBatch(db);
-    reportsSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-    interactionsSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-    missedSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-    batch.delete(pageRef);
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${PAGES_COLLECTION}/${pageId}`);
-  }
+  const sb = requireSupabase();
+  // Foreign key ON DELETE CASCADE clears daily_reports, page_interactions, and missed_sla_alerts automatically
+  const { error } = await sb.from(PAGES_TABLE).delete().eq('owner_id', uid).eq('id', pageId);
+  if (error) handleFirestoreError(error, OperationType.DELETE, `${PAGES_TABLE}/${pageId}`);
 }
 
 export async function deleteAllPagesAndData(uid: string, pageIds: string[]): Promise<void> {
-  const BATCH_LIMIT = 400;
-
-  const drainCollection = async (collectionName: string) => {
-    while (true) {
-      const snap = await getDocs(
-        query(
-          collection(db, collectionName),
-          where('ownerId', '==', uid),
-          limit(BATCH_LIMIT),
-        ),
-      );
-      if (snap.empty) break;
-      const batch = writeBatch(db);
-      snap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-      await batch.commit();
-      if (snap.size < BATCH_LIMIT) break;
-    }
-  };
-
-  try {
-    await drainCollection(REPORTS_COLLECTION);
-    await drainCollection(INTERACTIONS_COLLECTION);
-    await drainCollection(MISSED_SLA_COLLECTION);
-
-    if (pageIds.length > 0) {
-      for (let i = 0; i < pageIds.length; i += BATCH_LIMIT) {
-        const chunk = pageIds.slice(i, i + BATCH_LIMIT);
-        const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(doc(db, PAGES_COLLECTION, id)));
-        await batch.commit();
-      }
-    }
-    await drainCollection(PAGES_COLLECTION);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, PAGES_COLLECTION);
+  if (pageIds.length === 0) return;
+  const sb = requireSupabase();
+  const CHUNK = 100;
+  for (let i = 0; i < pageIds.length; i += CHUNK) {
+    const chunk = pageIds.slice(i, i + CHUNK);
+    const { error } = await sb.from(PAGES_TABLE).delete().eq('owner_id', uid).in('id', chunk);
+    if (error) handleFirestoreError(error, OperationType.DELETE, PAGES_TABLE);
   }
 }
 
 export function buildReportId(pageId: string, date: string): string {
-  return `${pageId}_${date}`;
+  return `${pageId}_${date}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 }
 
 export async function upsertDailyReport(
@@ -660,47 +589,26 @@ export async function upsertDailyReport(
   page: FacebookPage,
   input: DailyReportInput,
 ): Promise<void> {
-  if (!SCHEMA_LIMITS.DATE_PATTERN.test(input.date)) {
-    throw new Error('ទម្រង់កាលបរិច្ឆេទមិនត្រឹមត្រូវ');
-  }
-  if (!SCHEMA_LIMITS.ID_PATTERN.test(page.id)) {
-    throw new Error('លេខសម្គាល់ Page មិនត្រឹមត្រូវ');
-  }
+  const sb = requireSupabase();
+  const reportId = buildReportId(input.pageId, input.date);
+  const safeSyncSource: SyncSource = input.syncSource === 'facebook' ? 'facebook' : 'manual';
 
-  const reportId = buildReportId(page.id, input.date);
-  const reportRef = doc(db, REPORTS_COLLECTION, reportId);
-  const chatCount = clampInt(input.chatCount, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
-  const commentCount = clampInt(input.commentCount, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX);
-  const note = sanitizeText(input.note, SCHEMA_LIMITS.NOTE_MAX);
-  const syncSource: SyncSource = input.syncSource === 'facebook' ? 'facebook' : 'manual';
+  const { error } = await sb.from(REPORTS_TABLE).upsert(
+    {
+      id: reportId,
+      owner_id: uid,
+      page_id: input.pageId,
+      page_name: sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page',
+      date: input.date,
+      chat_count: clampInt(input.chatCount, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX),
+      comment_count: clampInt(input.commentCount, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX),
+      note: sanitizeText(input.note, SCHEMA_LIMITS.NOTE_MAX),
+      sync_source: safeSyncSource,
+    },
+    { onConflict: 'id' },
+  );
 
-  try {
-    const existingSnap = await getDoc(reportRef);
-    if (existingSnap.exists()) {
-      await updateDoc(reportRef, {
-        chatCount,
-        commentCount,
-        note,
-        syncSource,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(reportRef, {
-        ownerId: uid,
-        pageId: page.id,
-        pageName: sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page',
-        date: input.date,
-        chatCount,
-        commentCount,
-        note,
-        syncSource,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${REPORTS_COLLECTION}/${reportId}`);
-  }
+  if (error) handleFirestoreError(error, OperationType.WRITE, `${REPORTS_TABLE}/${reportId}`);
 }
 
 export async function applySyncedMetricsToFirestore(
@@ -708,173 +616,101 @@ export async function applySyncedMetricsToFirestore(
   pages: FacebookPage[],
   existingReports: DailyReport[],
   metrics: SyncedPageMetric[],
-  syncedAt: string,
+  syncedAtIso: string,
   options?: {
     skipHeartbeatWrite?: boolean;
     forceLastSyncedPageIds?: Set<string>;
     knownInteractionCounts?: Map<string, { chat: number; comment: number }>;
   },
 ): Promise<number> {
+  if (!metrics || metrics.length === 0) return 0;
+  const sb = requireSupabase();
+
   const pageByFbId = new Map<string, FacebookPage>();
-  const pageById = new Map<string, FacebookPage>();
   for (const p of pages) {
-    if (p.fbPageId && SCHEMA_LIMITS.ID_PATTERN.test(p.id)) {
-      pageByFbId.set(p.fbPageId, p);
-      pageById.set(p.id, p);
-    }
+    if (p.fbPageId) pageByFbId.set(p.fbPageId, p);
   }
 
   const existingById = new Map<string, DailyReport>();
-  for (const r of existingReports) {
-    existingById.set(r.id, r);
-  }
+  for (const r of existingReports) existingById.set(r.id, r);
 
+  const rowsToUpsert: Array<Record<string, unknown>> = [];
   const touchedPageIds = new Set<string>();
-  const verifiedPageExists = new Map<string, boolean>();
-  let updatedCount = 0;
 
-  for (const metric of metrics) {
-    const page = pageByFbId.get(metric.fbPageId);
-    if (!page) continue;
-    if (!SCHEMA_LIMITS.DATE_PATTERN.test(metric.date)) continue;
+  for (const m of metrics) {
+    const page = pageByFbId.get(m.fbPageId);
+    if (!page || !SCHEMA_LIMITS.DATE_PATTERN.test(m.date)) continue;
 
-    const reportId = buildReportId(page.id, metric.date);
-    if (!SCHEMA_LIMITS.ID_PATTERN.test(reportId)) continue;
-    const reportRef = doc(db, REPORTS_COLLECTION, reportId);
-    let existing: Pick<DailyReport, 'chatCount' | 'commentCount' | 'syncSource'> | undefined =
-      existingById.get(reportId);
+    const reportId = buildReportId(page.id, m.date);
+    const known = options?.knownInteractionCounts?.get(reportId);
+    const existing = existingById.get(reportId);
 
-    const knownForDay = options?.knownInteractionCounts?.get(reportId);
+    const chatCount = clampInt(
+      Math.max(m.chatCount, known?.chat ?? 0, options?.skipHeartbeatWrite ? (existing?.chatCount ?? 0) : 0),
+      SCHEMA_LIMITS.COUNT_MIN,
+      SCHEMA_LIMITS.COUNT_MAX,
+    );
+    const commentCount = clampInt(
+      Math.max(m.commentCount, known?.comment ?? 0, options?.skipHeartbeatWrite ? (existing?.commentCount ?? 0) : 0),
+      SCHEMA_LIMITS.COUNT_MIN,
+      SCHEMA_LIMITS.COUNT_MAX,
+    );
+    const pageName = sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
 
-    const resolveTargetCounts = (
-      current?: Pick<DailyReport, 'chatCount' | 'commentCount' | 'syncSource'>,
-    ) => {
-      let rawChat =
-        metric.chatSynced === false && current ? current.chatCount : metric.chatCount;
-      let rawComment =
-        metric.commentSynced === false && current ? current.commentCount : metric.commentCount;
-      if (metric.partialChat) {
-        if (current) rawChat = Math.max(current.chatCount, rawChat);
-        if (knownForDay) rawChat = Math.max(rawChat, knownForDay.chat);
-      }
-      if (metric.partialComment) {
-        if (current) rawComment = Math.max(current.commentCount, rawComment);
-        if (knownForDay) rawComment = Math.max(rawComment, knownForDay.comment);
-      }
-      return {
-        chatCount: clampInt(rawChat, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX),
-        commentCount: clampInt(rawComment, SCHEMA_LIMITS.COUNT_MIN, SCHEMA_LIMITS.COUNT_MAX),
-      };
-    };
-
-    // Fast in-memory no-op short-circuit before touching Firestore
-    if (existing) {
-      const quickCounts = resolveTargetCounts(existing);
-      if (
-        existing.chatCount === quickCounts.chatCount &&
-        existing.commentCount === quickCounts.commentCount &&
-        existing.syncSource === 'facebook'
-      ) {
+    if (
+      existing &&
+      existing.chatCount === chatCount &&
+      existing.commentCount === commentCount &&
+      existing.pageName === pageName &&
+      existing.syncSource === 'facebook'
+    ) {
+      if (options?.forceLastSyncedPageIds?.has(page.id) || !options?.skipHeartbeatWrite) {
         touchedPageIds.add(page.id);
-        continue;
       }
-    }
-
-    try {
-      let parentExists = verifiedPageExists.get(page.id);
-      if (parentExists === undefined) {
-        const pageSnap = await getDoc(doc(db, PAGES_COLLECTION, page.id));
-        parentExists = pageSnap.exists() && pageSnap.data()?.ownerId === uid;
-        verifiedPageExists.set(page.id, parentExists);
-      }
-      if (!parentExists) {
-        touchedPageIds.delete(page.id);
-        continue;
-      }
-
-      if (!existing) {
-        const snap = await getDoc(reportRef);
-        if (snap.exists()) {
-          const d = snap.data();
-          existing = {
-            chatCount: Number(d.chatCount ?? 0),
-            commentCount: Number(d.commentCount ?? 0),
-            syncSource: d.syncSource === 'facebook' ? 'facebook' : 'manual',
-          };
-        }
-      }
-
-      const { chatCount, commentCount } = resolveTargetCounts(existing);
-
-      touchedPageIds.add(page.id);
-
-      // Skip no-op report writes when counts already match
-      if (
-        existing &&
-        existing.chatCount === chatCount &&
-        existing.commentCount === commentCount &&
-        existing.syncSource === 'facebook'
-      ) {
-        continue;
-      }
-
-      if (existing) {
-        await updateDoc(reportRef, {
-          chatCount,
-          commentCount,
-          syncSource: 'facebook',
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(reportRef, {
-          ownerId: uid,
-          pageId: page.id,
-          pageName: sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page',
-          date: metric.date,
-          chatCount,
-          commentCount,
-          note: '',
-          syncSource: 'facebook',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      updatedCount += 1;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `${REPORTS_COLLECTION}/${reportId}`);
-    }
-  }
-
-  const safeSyncedAt = sanitizeText(syncedAt, SCHEMA_LIMITS.LAST_SYNCED_MAX);
-  const nowMs = Date.now();
-  for (const pageId of touchedPageIds) {
-    const pageObj = pageById.get(pageId);
-    const lastMs = pageObj?.lastSyncedAt ? Date.parse(pageObj.lastSyncedAt) : NaN;
-    const heartbeatFresh = !Number.isNaN(lastMs) && nowMs - lastMs < 60_000;
-    const forceThisPage = options?.forceLastSyncedPageIds?.has(pageId) ?? false;
-
-    if (options?.skipHeartbeatWrite && updatedCount === 0 && !forceThisPage && heartbeatFresh) {
       continue;
     }
-    if (verifiedPageExists.get(pageId) === false) continue;
 
-    const pageRef = doc(db, PAGES_COLLECTION, pageId);
-    try {
-      await updateDoc(pageRef, {
-        lastSyncedAt: safeSyncedAt,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `${PAGES_COLLECTION}/${pageId}`);
+    rowsToUpsert.push({
+      id: reportId,
+      owner_id: uid,
+      page_id: page.id,
+      page_name: pageName,
+      date: m.date,
+      chat_count: chatCount,
+      comment_count: commentCount,
+      note: existing?.note ?? '',
+      sync_source: 'facebook',
+    });
+    touchedPageIds.add(page.id);
+  }
+
+  if (rowsToUpsert.length > 0) {
+    const CHUNK = 100;
+    for (let i = 0; i < rowsToUpsert.length; i += CHUNK) {
+      const chunk = rowsToUpsert.slice(i, i + CHUNK);
+      const { error } = await sb.from(REPORTS_TABLE).upsert(chunk, { onConflict: 'id' });
+      if (error) handleFirestoreError(error, OperationType.WRITE, REPORTS_TABLE);
     }
   }
 
-  return updatedCount;
+  if (options?.forceLastSyncedPageIds) {
+    for (const id of options.forceLastSyncedPageIds) touchedPageIds.add(id);
+  }
+
+  const safeSyncedAt = sanitizeText(syncedAtIso || new Date().toISOString(), SCHEMA_LIMITS.LAST_SYNCED_MAX);
+  if (touchedPageIds.size > 0 && (!options?.skipHeartbeatWrite || rowsToUpsert.length > 0 || (options?.forceLastSyncedPageIds?.size ?? 0) > 0)) {
+    await sb
+      .from(PAGES_TABLE)
+      .update({ last_synced_at: safeSyncedAt })
+      .eq('owner_id', uid)
+      .in('id', Array.from(touchedPageIds));
+  }
+
+  return rowsToUpsert.length;
 }
 
 export function buildInteractionId(pageId: string, externalId: string): string {
-  const combined = `${pageId}_${externalId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return combined.slice(0, 128);
+  return `${pageId}_${externalId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 }
 
 export async function applySyncedInteractionsToFirestore(
@@ -885,85 +721,17 @@ export async function applySyncedInteractionsToFirestore(
   excludedIds?: Set<string>,
 ): Promise<number> {
   if (!interactions || interactions.length === 0) return 0;
+  const sb = requireSupabase();
 
   const pageByFbId = new Map<string, FacebookPage>();
   for (const p of pages) {
-    if (p.fbPageId) {
-      pageByFbId.set(p.fbPageId, p);
-    }
+    if (p.fbPageId) pageByFbId.set(p.fbPageId, p);
   }
 
-  const sanitizeMediaType = (val?: string): InteractionMediaType =>
-    val === 'image' || val === 'video' || val === 'audio' || val === 'sticker' || val === 'file'
-      ? val
-      : '';
-
-  const sanitizeSenderRole = (val?: string): InteractionSenderRole =>
-    val === 'customer' || val === 'responder' ? val : '';
-
-  const sanitizeHttpsUrl = (val: string | undefined, maxLen: number): string => {
-    const trimmed = (val || '').trim();
-    if (!trimmed) return '';
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'https:') {
-        return trimmed.slice(0, maxLen);
-      }
-    } catch {
-      // Ignore malformed media URL
-    }
-    return '';
-  };
-
-  const isSameMediaUrl = (a?: string, b?: string): boolean => {
-    const sA = a || '';
-    const sB = b || '';
-    if (sA === sB) return true;
-    if (!sA || !sB) return false;
-    try {
-      const uA = new URL(sA);
-      const uB = new URL(sB);
-      return uA.origin === uB.origin && uA.pathname === uB.pathname;
-    } catch {
-      return false;
-    }
-  };
-
-  const isGenericActorName = (name?: string): boolean => {
-    const trimmed = (name || '').trim();
-    return (
-      !trimmed ||
-      trimmed === 'អតិថិជន Messenger' ||
-      trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
-      trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
-      trimmed === 'អតិថិជនថ្មី'
-    );
-  };
-
-  type ExistingInteractionFields = Pick<
-    PageInteraction,
-    | 'actorId'
-    | 'actorName'
-    | 'message'
-    | 'occurredAt'
-    | 'permalinkUrl'
-    | 'pageName'
-    | 'responderId'
-    | 'responderName'
-    | 'replyMessage'
-    | 'repliedAt'
-    | 'replyToName'
-    | 'mediaType'
-    | 'mediaUrl'
-    | 'mediaPreviewUrl'
-    | 'mediaName'
-    | 'latestSenderRole'
-    | 'latestSenderName'
-  >;
-
-  const existingById = new Map<string, ExistingInteractionFields>();
+  const existingById = new Map<string, PageInteraction>();
   const existingCanonicalByPageActor = new Map<string, PageInteraction>();
   const existingPsidOrphansByPageActor = new Map<string, PageInteraction[]>();
+
   for (const item of existingInteractions) {
     existingById.set(item.id, item);
     if (item.interactionType === 'chat' && item.actorId) {
@@ -987,58 +755,7 @@ export async function applySyncedInteractionsToFirestore(
     }
   }
 
-  interface PreparedInteraction {
-    interactionId: string;
-    page: FacebookPage;
-    fbPageId: string;
-    pageName: string;
-    interactionType: 'comment' | 'chat';
-    externalId: string;
-    actorId: string;
-    actorName: string;
-    message: string;
-    date: string;
-    occurredAt: string;
-    permalinkUrl: string;
-    responderId: string;
-    responderName: string;
-    replyMessage: string;
-    repliedAt: string;
-    replyToName: string;
-    mediaType: InteractionMediaType;
-    mediaUrl: string;
-    mediaPreviewUrl: string;
-    mediaName: string;
-    latestSenderRole: InteractionSenderRole;
-    latestSenderName: string;
-    existing?: Pick<
-      PageInteraction,
-      | 'actorId'
-      | 'actorName'
-      | 'message'
-      | 'occurredAt'
-      | 'permalinkUrl'
-      | 'pageName'
-      | 'responderId'
-      | 'responderName'
-      | 'replyMessage'
-      | 'repliedAt'
-      | 'replyToName'
-      | 'mediaType'
-      | 'mediaUrl'
-      | 'mediaPreviewUrl'
-      | 'mediaName'
-      | 'latestSenderRole'
-      | 'latestSenderName'
-    >;
-  }
-
-  const candidates: PreparedInteraction[] = [];
-  const seenIds = new Set<string>();
-  const orphanIdsToDelete = new Set<string>();
-  const ownerVerifiedPageIds = new Set<string>();
-
-  // Sort incoming items so canonical (non-chat_psid_) Graph API threads are processed before webhook placeholders
+  // Sort so canonical Graph API threads (chat_t_...) are processed before webhook placeholders (chat_psid_...)
   const sortedIncoming = [...interactions].sort((a, b) => {
     const aPsid = a.externalId.startsWith('chat_psid_') ? 1 : 0;
     const bPsid = b.externalId.startsWith('chat_psid_') ? 1 : 0;
@@ -1048,12 +765,14 @@ export async function applySyncedInteractionsToFirestore(
     return aReal - bReal;
   });
 
-  const seenCanonicalByPageActor = new Map<string, PreparedInteraction>();
+  const rowsToUpsert: Array<Record<string, unknown>> = [];
+  const seenIds = new Set<string>();
+  const orphanIdsToDelete = new Set<string>();
+  const seenCanonicalByPageActor = new Map<string, Record<string, unknown>>();
 
   for (const item of sortedIncoming) {
     const page = pageByFbId.get(item.fbPageId);
-    if (!page) continue;
-    if (!SCHEMA_LIMITS.DATE_PATTERN.test(item.date)) continue;
+    if (!page || !SCHEMA_LIMITS.DATE_PATTERN.test(item.date)) continue;
 
     let externalId = item.externalId
       .replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -1066,44 +785,41 @@ export async function applySyncedInteractionsToFirestore(
     const interactionType = item.interactionType === 'chat' ? 'chat' : 'comment';
     const pageActorKey = interactionType === 'chat' && actorId ? `${page.id}|${actorId}` : '';
 
-    // 1. If a webhook placeholder matches a canonical Graph API thread already in this batch, skip creating duplicate
     if (pageActorKey && externalId.startsWith('chat_psid_')) {
       const batchCanonical = seenCanonicalByPageActor.get(pageActorKey);
       if (batchCanonical) {
         const whTime = item.repliedAt || item.occurredAt || '';
-        const baseTime = batchCanonical.repliedAt || batchCanonical.occurredAt || '';
+        const baseTime = String(batchCanonical['replied_at'] || batchCanonical['occurred_at'] || '');
         if (whTime > baseTime) {
           if (item.latestSenderRole === 'customer') {
-            batchCanonical.message =
-              sanitizeText(item.message || '', SCHEMA_LIMITS.NOTE_MAX) || batchCanonical.message;
-            batchCanonical.occurredAt =
+            batchCanonical['message'] =
+              sanitizeText(item.message || '', SCHEMA_LIMITS.NOTE_MAX) || batchCanonical['message'];
+            batchCanonical['occurred_at'] =
               sanitizeText(item.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX) ||
-              batchCanonical.occurredAt;
-            batchCanonical.latestSenderRole = 'customer';
-            batchCanonical.latestSenderName = batchCanonical.actorName;
+              batchCanonical['occurred_at'];
+            batchCanonical['latest_sender_role'] = 'customer';
+            batchCanonical['latest_sender_name'] = batchCanonical['actor_name'];
           } else if (item.latestSenderRole === 'responder') {
-            batchCanonical.responderId =
+            batchCanonical['responder_id'] =
               (item.responderId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX) ||
-              batchCanonical.responderId;
-            batchCanonical.responderName =
+              batchCanonical['responder_id'];
+            batchCanonical['responder_name'] =
               sanitizeText(item.responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX) ||
-              batchCanonical.responderName;
-            batchCanonical.replyMessage =
+              batchCanonical['responder_name'];
+            batchCanonical['reply_message'] =
               sanitizeText(item.replyMessage || '', SCHEMA_LIMITS.NOTE_MAX) ||
-              batchCanonical.replyMessage;
-            batchCanonical.repliedAt =
+              batchCanonical['reply_message'];
+            batchCanonical['replied_at'] =
               sanitizeText(item.repliedAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX) ||
-              batchCanonical.repliedAt;
-            batchCanonical.latestSenderRole = 'responder';
-            batchCanonical.latestSenderName =
+              batchCanonical['replied_at'];
+            batchCanonical['latest_sender_role'] = 'responder';
+            batchCanonical['latest_sender_name'] =
               sanitizeText(item.latestSenderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX) ||
-              batchCanonical.latestSenderName;
+              batchCanonical['latest_sender_name'];
           }
         }
         continue;
       }
-
-      // 2. If a canonical Graph API doc already exists in Firestore for this (pageId, actorId), update it instead
       const existingCanonical = existingCanonicalByPageActor.get(pageActorKey);
       if (existingCanonical && SCHEMA_LIMITS.ID_PATTERN.test(existingCanonical.externalId)) {
         externalId = existingCanonical.externalId;
@@ -1118,6 +834,7 @@ export async function applySyncedInteractionsToFirestore(
       externalId === existingCanonicalForId?.externalId
         ? existingCanonicalForId.id
         : buildInteractionId(page.id, externalId);
+
     if (!SCHEMA_LIMITS.ID_PATTERN.test(interactionId) || seenIds.has(interactionId)) continue;
     if (excludedIds && excludedIds.has(interactionId)) continue;
     seenIds.add(interactionId);
@@ -1126,21 +843,18 @@ export async function applySyncedInteractionsToFirestore(
     const pageName = sanitizeText(page.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
     const rawActorName =
       sanitizeText(item.actorName, SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកប្រើប្រាស់ Facebook';
-    const actorName =
-      !isGenericActorName(rawActorName)
-        ? rawActorName
-        : existing && !isGenericActorName(existing.actorName)
-          ? existing.actorName
-          : rawActorName;
+    const actorName = !isGenericActorName(rawActorName)
+      ? rawActorName
+      : existing && !isGenericActorName(existing.actorName)
+        ? existing.actorName
+        : rawActorName;
 
-    // 3. Schedule cleanup of any orphaned chat_psid_ duplicate docs in Firestore for this (pageId, actorId)
     if (pageActorKey && !externalId.startsWith('chat_psid_')) {
       const orphans = existingPsidOrphansByPageActor.get(pageActorKey);
       if (orphans && orphans.length > 0) {
         for (const orphan of orphans) {
           if (orphan.id !== interactionId) {
             orphanIdsToDelete.add(orphan.id);
-            ownerVerifiedPageIds.add(page.id);
           }
         }
       }
@@ -1169,263 +883,107 @@ export async function applySyncedInteractionsToFirestore(
           : item.latestSenderName || '',
       SCHEMA_LIMITS.ACTOR_NAME_MAX,
     );
-    const fbPageId = sanitizeText(page.fbPageId, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
 
-    const prepared: PreparedInteraction = {
-      interactionId,
-      page,
-      fbPageId,
-      pageName,
-      interactionType,
-      externalId,
-      actorId,
-      actorName,
+    const row: Record<string, unknown> = {
+      id: interactionId,
+      owner_id: uid,
+      page_id: page.id,
+      fb_page_id: sanitizeText(page.fbPageId, SCHEMA_LIMITS.FB_PAGE_ID_MAX),
+      page_name: pageName,
+      interaction_type: interactionType,
+      external_id: externalId,
+      actor_id: actorId,
+      actor_name: actorName,
       message,
       date: existingCanonicalForId?.date || item.date,
-      occurredAt,
-      permalinkUrl,
-      responderId,
-      responderName,
-      replyMessage,
-      repliedAt,
-      replyToName,
-      mediaType,
-      mediaUrl,
-      mediaPreviewUrl,
-      mediaName,
-      latestSenderRole,
-      latestSenderName,
-      existing,
+      occurred_at: occurredAt,
+      permalink_url: permalinkUrl,
+      responder_id: responderId,
+      responder_name: responderName,
+      reply_message: replyMessage,
+      replied_at: repliedAt,
+      reply_to_name: replyToName,
+      media_type: mediaType,
+      media_url: mediaUrl,
+      media_preview_url: mediaPreviewUrl,
+      media_name: mediaName,
+      latest_sender_role: latestSenderRole,
+      latest_sender_name: latestSenderName,
     };
 
-    // Merge newer message/reply state from any existing orphaned chat_psid_ doc before deleting it
     if (pageActorKey && !externalId.startsWith('chat_psid_')) {
       const orphans = existingPsidOrphansByPageActor.get(pageActorKey);
       if (orphans && orphans.length > 0) {
         for (const orphan of orphans) {
           const orphanTime = orphan.repliedAt || orphan.occurredAt || '';
-          const prepTime = prepared.repliedAt || prepared.occurredAt || '';
+          const prepTime = String(row['replied_at'] || row['occurred_at'] || '');
           if (orphanTime > prepTime) {
             if (orphan.latestSenderRole === 'customer') {
-              prepared.message = orphan.message || prepared.message;
-              prepared.occurredAt = orphan.occurredAt || prepared.occurredAt;
-              prepared.mediaType = orphan.mediaType || prepared.mediaType;
-              prepared.mediaUrl = orphan.mediaUrl || prepared.mediaUrl;
-              prepared.latestSenderRole = 'customer';
-              prepared.latestSenderName = prepared.actorName;
+              row['message'] = orphan.message || row['message'];
+              row['occurred_at'] = orphan.occurredAt || row['occurred_at'];
+              row['media_type'] = orphan.mediaType || row['media_type'];
+              row['media_url'] = orphan.mediaUrl || row['media_url'];
+              row['latest_sender_role'] = 'customer';
+              row['latest_sender_name'] = row['actor_name'];
             } else if (orphan.latestSenderRole === 'responder') {
-              prepared.replyMessage = orphan.replyMessage || prepared.replyMessage;
-              prepared.repliedAt = orphan.repliedAt || prepared.repliedAt;
-              prepared.responderId = orphan.responderId || prepared.responderId;
-              prepared.responderName = orphan.responderName || prepared.responderName;
-              prepared.latestSenderRole = 'responder';
-              prepared.latestSenderName = orphan.latestSenderName || prepared.latestSenderName;
+              row['reply_message'] = orphan.replyMessage || row['reply_message'];
+              row['replied_at'] = orphan.repliedAt || row['replied_at'];
+              row['responder_id'] = orphan.responderId || row['responder_id'];
+              row['responder_name'] = orphan.responderName || row['responder_name'];
+              row['latest_sender_role'] = 'responder';
+              row['latest_sender_name'] = orphan.latestSenderName || row['latest_sender_name'];
             }
           }
         }
       }
-      seenCanonicalByPageActor.set(pageActorKey, prepared);
+      seenCanonicalByPageActor.set(pageActorKey, row);
     }
 
     if (
       existing &&
-      existing.actorName === prepared.actorName &&
-      existing.actorId === prepared.actorId &&
-      existing.message === prepared.message &&
-      existing.occurredAt === prepared.occurredAt &&
-      existing.permalinkUrl === prepared.permalinkUrl &&
-      existing.pageName === prepared.pageName &&
-      existing.responderId === prepared.responderId &&
-      existing.responderName === prepared.responderName &&
-      existing.replyMessage === prepared.replyMessage &&
-      existing.repliedAt === prepared.repliedAt &&
-      existing.replyToName === prepared.replyToName &&
-      (existing.mediaType || '') === prepared.mediaType &&
-      isSameMediaUrl(existing.mediaUrl, prepared.mediaUrl) &&
-      isSameMediaUrl(existing.mediaPreviewUrl, prepared.mediaPreviewUrl) &&
-      (existing.mediaName || '') === prepared.mediaName &&
-      (existing.latestSenderRole || '') === prepared.latestSenderRole &&
-      (existing.latestSenderName || '') === prepared.latestSenderName
+      existing.actorName === row['actor_name'] &&
+      existing.actorId === row['actor_id'] &&
+      existing.message === row['message'] &&
+      existing.occurredAt === row['occurred_at'] &&
+      existing.permalinkUrl === row['permalink_url'] &&
+      existing.pageName === row['page_name'] &&
+      existing.responderId === row['responder_id'] &&
+      existing.responderName === row['responder_name'] &&
+      existing.replyMessage === row['reply_message'] &&
+      existing.repliedAt === row['replied_at'] &&
+      existing.replyToName === row['reply_to_name'] &&
+      (existing.mediaType || '') === row['media_type'] &&
+      isSameMediaUrl(existing.mediaUrl, String(row['media_url'] || '')) &&
+      isSameMediaUrl(existing.mediaPreviewUrl, String(row['media_preview_url'] || '')) &&
+      (existing.mediaName || '') === row['media_name'] &&
+      (existing.latestSenderRole || '') === row['latest_sender_role'] &&
+      (existing.latestSenderName || '') === row['latest_sender_name']
     ) {
       continue;
     }
 
-    candidates.push(prepared);
+    rowsToUpsert.push(row);
   }
 
-  if (candidates.length === 0 && orphanIdsToDelete.size === 0) return 0;
-
-  // Verify parent Page documents once per unique page.id
-  const verifiedPageExists = new Map<string, boolean>();
-  const uniquePageIds = Array.from(new Set(candidates.map((c) => c.page.id)));
-  try {
-    await Promise.all(
-      uniquePageIds.map(async (pageId) => {
-        const pageSnap = await getDoc(doc(db, PAGES_COLLECTION, pageId));
-        verifiedPageExists.set(pageId, pageSnap.exists() && pageSnap.data()?.ownerId === uid);
-      }),
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, PAGES_COLLECTION);
-  }
-
-  const validCandidates = candidates.filter((c) => verifiedPageExists.get(c.page.id) === true);
-  const canDeleteOrphans = orphanIdsToDelete.size > 0 && ownerVerifiedPageIds.size > 0;
-  if (validCandidates.length === 0 && !canDeleteOrphans) return 0;
-
-  // For candidates missing from in-memory cache, verify existence in Firestore so we never call set on existing docs
-  const missingCacheCandidates = validCandidates.filter((c) => !c.existing);
-  const GET_CHUNK = 20;
-  for (let i = 0; i < missingCacheCandidates.length; i += GET_CHUNK) {
-    const chunk = missingCacheCandidates.slice(i, i + GET_CHUNK);
-    try {
-      await Promise.all(
-        chunk.map(async (c) => {
-          const snap = await getDoc(doc(db, INTERACTIONS_COLLECTION, c.interactionId));
-          if (snap.exists()) {
-            const d = snap.data();
-            c.existing = {
-              actorId: String(d.actorId ?? ''),
-              actorName: String(d.actorName ?? ''),
-              message: String(d.message ?? ''),
-              occurredAt: String(d.occurredAt ?? ''),
-              permalinkUrl: String(d.permalinkUrl ?? ''),
-              pageName: String(d.pageName ?? ''),
-              responderId: String(d.responderId ?? ''),
-              responderName: String(d.responderName ?? ''),
-              replyMessage: String(d.replyMessage ?? ''),
-              repliedAt: String(d.repliedAt ?? ''),
-              replyToName: String(d.replyToName ?? ''),
-              mediaType: sanitizeMediaType(typeof d.mediaType === 'string' ? d.mediaType : ''),
-              mediaUrl: String(d.mediaUrl ?? ''),
-              mediaPreviewUrl: String(d.mediaPreviewUrl ?? ''),
-              mediaName: String(d.mediaName ?? ''),
-              latestSenderRole: sanitizeSenderRole(
-                typeof d.latestSenderRole === 'string' ? d.latestSenderRole : '',
-              ),
-              latestSenderName: String(d.latestSenderName ?? ''),
-            };
-          }
-        }),
-      );
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, INTERACTIONS_COLLECTION);
-    }
-  }
-
-  const toWrite = validCandidates.filter((c) => {
-    if (!c.existing) return true;
-    return !(
-      c.existing.actorName === c.actorName &&
-      c.existing.actorId === c.actorId &&
-      c.existing.message === c.message &&
-      c.existing.occurredAt === c.occurredAt &&
-      c.existing.permalinkUrl === c.permalinkUrl &&
-      c.existing.pageName === c.pageName &&
-      c.existing.responderId === c.responderId &&
-      c.existing.responderName === c.responderName &&
-      c.existing.replyMessage === c.replyMessage &&
-      c.existing.repliedAt === c.repliedAt &&
-      c.existing.replyToName === c.replyToName &&
-      (c.existing.mediaType || '') === c.mediaType &&
-      isSameMediaUrl(c.existing.mediaUrl, c.mediaUrl) &&
-      isSameMediaUrl(c.existing.mediaPreviewUrl, c.mediaPreviewUrl) &&
-      (c.existing.mediaName || '') === c.mediaName &&
-      (c.existing.latestSenderRole || '') === c.latestSenderRole &&
-      (c.existing.latestSenderName || '') === c.latestSenderName
-    );
-  });
-
-  if (toWrite.length === 0 && orphanIdsToDelete.size === 0) return 0;
-
-  const WRITE_CHUNK = 100;
   let savedCount = 0;
-  for (let i = 0; i < toWrite.length; i += WRITE_CHUNK) {
-    const chunk = toWrite.slice(i, i + WRITE_CHUNK);
-    const batch = writeBatch(db);
-    for (const c of chunk) {
-      const docRef = doc(db, INTERACTIONS_COLLECTION, c.interactionId);
-      if (c.existing) {
-        batch.update(docRef, {
-          actorId: c.actorId,
-          actorName: c.actorName,
-          message: c.message,
-          occurredAt: c.occurredAt,
-          permalinkUrl: c.permalinkUrl,
-          pageName: c.pageName,
-          responderId: c.responderId,
-          responderName: c.responderName,
-          replyMessage: c.replyMessage,
-          repliedAt: c.repliedAt,
-          replyToName: c.replyToName,
-          mediaType: c.mediaType,
-          mediaUrl: c.mediaUrl,
-          mediaPreviewUrl: c.mediaPreviewUrl,
-          mediaName: c.mediaName,
-          latestSenderRole: c.latestSenderRole,
-          latestSenderName: c.latestSenderName,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        batch.set(docRef, {
-          ownerId: uid,
-          pageId: c.page.id,
-          fbPageId: c.fbPageId,
-          pageName: c.pageName,
-          interactionType: c.interactionType,
-          externalId: c.externalId,
-          actorId: c.actorId,
-          actorName: c.actorName,
-          message: c.message,
-          date: c.date,
-          occurredAt: c.occurredAt,
-          permalinkUrl: c.permalinkUrl,
-          responderId: c.responderId,
-          responderName: c.responderName,
-          replyMessage: c.replyMessage,
-          repliedAt: c.repliedAt,
-          replyToName: c.replyToName,
-          mediaType: c.mediaType,
-          mediaUrl: c.mediaUrl,
-          mediaPreviewUrl: c.mediaPreviewUrl,
-          mediaName: c.mediaName,
-          latestSenderRole: c.latestSenderRole,
-          latestSenderName: c.latestSenderName,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-    try {
-      await batch.commit();
-      savedCount += chunk.length;
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        OperationType.WRITE,
-        `${INTERACTIONS_COLLECTION}/${chunk[0]?.interactionId ?? ''}`,
-      );
-    }
+  const CHUNK = 100;
+  for (let i = 0; i < rowsToUpsert.length; i += CHUNK) {
+    const chunk = rowsToUpsert.slice(i, i + CHUNK);
+    const { error } = await sb.from(INTERACTIONS_TABLE).upsert(chunk, { onConflict: 'id' });
+    if (error) handleFirestoreError(error, OperationType.WRITE, INTERACTIONS_TABLE);
+    savedCount += chunk.length;
   }
 
-  // Delete orphaned duplicate chat_psid_ docs once their canonical thread is persisted
   if (orphanIdsToDelete.size > 0) {
     const orphanList = Array.from(orphanIdsToDelete);
-    for (let i = 0; i < orphanList.length; i += WRITE_CHUNK) {
-      const chunk = orphanList.slice(i, i + WRITE_CHUNK);
-      const batch = writeBatch(db);
-      for (const orphanId of chunk) {
-        batch.delete(doc(db, INTERACTIONS_COLLECTION, orphanId));
-      }
-      try {
-        await batch.commit();
-      } catch (error) {
-        handleFirestoreError(
-          error,
-          OperationType.DELETE,
-          `${INTERACTIONS_COLLECTION}/${chunk[0] ?? ''}`,
-        );
-      }
+    for (let i = 0; i < orphanList.length; i += CHUNK) {
+      const chunk = orphanList.slice(i, i + CHUNK);
+      const { error } = await sb
+        .from(INTERACTIONS_TABLE)
+        .delete()
+        .eq('owner_id', uid)
+        .in('id', chunk);
+      if (error) handleFirestoreError(error, OperationType.DELETE, INTERACTIONS_TABLE);
     }
   }
 
@@ -1433,58 +991,36 @@ export async function applySyncedInteractionsToFirestore(
 }
 
 export async function deleteDailyReport(reportId: string): Promise<void> {
-  const reportRef = doc(db, REPORTS_COLLECTION, reportId);
-  try {
-    await deleteDoc(reportRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${REPORTS_COLLECTION}/${reportId}`);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from(REPORTS_TABLE).delete().eq('id', reportId);
+  if (error) handleFirestoreError(error, OperationType.DELETE, `${REPORTS_TABLE}/${reportId}`);
 }
 
 export async function deleteDailyReportsBatch(reportIds: string[]): Promise<void> {
   if (reportIds.length === 0) return;
+  const sb = requireSupabase();
   const CHUNK = 100;
   for (let i = 0; i < reportIds.length; i += CHUNK) {
     const chunk = reportIds.slice(i, i + CHUNK);
-    const batch = writeBatch(db);
-    for (const id of chunk) {
-      batch.delete(doc(db, REPORTS_COLLECTION, id));
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `${REPORTS_COLLECTION}/${chunk[0] ?? ''}`);
-    }
+    const { error } = await sb.from(REPORTS_TABLE).delete().in('id', chunk);
+    if (error) handleFirestoreError(error, OperationType.DELETE, REPORTS_TABLE);
   }
 }
 
 export async function deletePageInteraction(interactionId: string): Promise<void> {
-  const docRef = doc(db, INTERACTIONS_COLLECTION, interactionId);
-  try {
-    await deleteDoc(docRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${INTERACTIONS_COLLECTION}/${interactionId}`);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from(INTERACTIONS_TABLE).delete().eq('id', interactionId);
+  if (error) handleFirestoreError(error, OperationType.DELETE, `${INTERACTIONS_TABLE}/${interactionId}`);
 }
 
 export async function deletePageInteractionsBatch(interactionIds: string[]): Promise<void> {
   if (interactionIds.length === 0) return;
+  const sb = requireSupabase();
   const CHUNK = 100;
   for (let i = 0; i < interactionIds.length; i += CHUNK) {
     const chunk = interactionIds.slice(i, i + CHUNK);
-    const batch = writeBatch(db);
-    for (const id of chunk) {
-      batch.delete(doc(db, INTERACTIONS_COLLECTION, id));
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        OperationType.DELETE,
-        `${INTERACTIONS_COLLECTION}/${chunk[0] ?? ''}`,
-      );
-    }
+    const { error } = await sb.from(INTERACTIONS_TABLE).delete().in('id', chunk);
+    if (error) handleFirestoreError(error, OperationType.DELETE, INTERACTIONS_TABLE);
   }
 }
 
@@ -1501,6 +1037,7 @@ export async function recordInteractionReply(
   if (!SCHEMA_LIMITS.ID_PATTERN.test(interactionId)) {
     throw new Error('លេខសម្គាល់សកម្មភាពមិនត្រឹមត្រូវ');
   }
+  const sb = requireSupabase();
 
   const responderId = (reply.responderId || '')
     .replace(/[^a-zA-Z0-9_-]/g, '')
@@ -1513,25 +1050,24 @@ export async function recordInteractionReply(
     SCHEMA_LIMITS.LAST_SYNCED_MAX,
   );
 
-  const docRef = doc(db, INTERACTIONS_COLLECTION, interactionId);
-  try {
-    await updateDoc(docRef, {
-      responderId,
-      responderName,
-      replyMessage,
-      repliedAt,
+  const { error } = await sb
+    .from(INTERACTIONS_TABLE)
+    .update({
+      responder_id: responderId,
+      responder_name: responderName,
+      reply_message: replyMessage,
+      replied_at: repliedAt,
       message: replyMessage,
-      mediaType: '',
-      mediaUrl: '',
-      mediaPreviewUrl: '',
-      mediaName: '',
-      latestSenderRole: 'responder',
-      latestSenderName: responderName,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${INTERACTIONS_COLLECTION}/${interactionId}`);
-  }
+      media_type: '',
+      media_url: '',
+      media_preview_url: '',
+      media_name: '',
+      latest_sender_role: 'responder',
+      latest_sender_name: responderName,
+    })
+    .eq('id', interactionId);
+
+  if (error) handleFirestoreError(error, OperationType.UPDATE, `${INTERACTIONS_TABLE}/${interactionId}`);
 }
 
 export function buildMissedSlaAlertId(
@@ -1559,331 +1095,116 @@ export async function syncMissedSlaAlertsBatch(
   existingAlertsById: Map<string, MissedSlaAlert>,
 ): Promise<number> {
   if (candidates.length === 0) return 0;
-
-  // Verify parent Page documents once per unique pageId
-  const verifiedPageExists = new Map<string, boolean>();
-  const uniquePageIds = Array.from(new Set(candidates.map((c) => c.interaction.pageId)));
-  try {
-    await Promise.all(
-      uniquePageIds.map(async (pageId) => {
-        if (!SCHEMA_LIMITS.ID_PATTERN.test(pageId)) {
-          verifiedPageExists.set(pageId, false);
-          return;
-        }
-        const snap = await getDoc(doc(db, PAGES_COLLECTION, pageId));
-        verifiedPageExists.set(pageId, snap.exists() && snap.data()?.ownerId === uid);
-      }),
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, PAGES_COLLECTION);
-  }
-
-  const validCandidates = candidates.filter(
-    (c) =>
-      verifiedPageExists.get(c.interaction.pageId) === true &&
-      SCHEMA_LIMITS.ID_PATTERN.test(c.alertId) &&
-      SCHEMA_LIMITS.ID_PATTERN.test(c.interaction.id) &&
-      SCHEMA_LIMITS.ID_PATTERN.test(c.interaction.externalId) &&
-      SCHEMA_LIMITS.DATE_PATTERN.test(c.interaction.date),
-  );
-  if (validCandidates.length === 0) return 0;
-
-  // Check Firestore for candidates not present in in-memory cache so we never call setDoc on an existing alert
-  const existingSnapshotMap = new Map<string, MissedSlaAlert>();
-  for (const [id, alert] of existingAlertsById.entries()) {
-    existingSnapshotMap.set(id, alert);
-  }
-
-  const missingInCache = validCandidates.filter((c) => !existingSnapshotMap.has(c.alertId));
-  const GET_CHUNK = 20;
-  for (let i = 0; i < missingInCache.length; i += GET_CHUNK) {
-    const chunk = missingInCache.slice(i, i + GET_CHUNK);
-    try {
-      await Promise.all(
-        chunk.map(async (c) => {
-          const ref = doc(db, MISSED_SLA_COLLECTION, c.alertId);
-          const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
-          if (snap.exists()) {
-            const d = snap.data();
-            existingSnapshotMap.set(c.alertId, {
-              id: snap.id,
-              ownerId: String(d.ownerId ?? ''),
-              pageId: String(d.pageId ?? ''),
-              fbPageId: String(d.fbPageId ?? ''),
-              pageName: String(d.pageName ?? ''),
-              interactionId: String(d.interactionId ?? ''),
-              interactionType: d.interactionType === 'chat' ? 'chat' : 'comment',
-              externalId: String(d.externalId ?? ''),
-              actorId: String(d.actorId ?? ''),
-              actorName: String(d.actorName ?? ''),
-              message: String(d.message ?? ''),
-              date: String(d.date ?? ''),
-              occurredAt: String(d.occurredAt ?? ''),
-              detectedOverdueAt: String(d.detectedOverdueAt ?? ''),
-              responderId: String(d.responderId ?? ''),
-              responderName: String(d.responderName ?? ''),
-              replyMessage: String(d.replyMessage ?? ''),
-              repliedAt: String(d.repliedAt ?? ''),
-              status: d.status === 'replied_late' ? 'replied_late' : 'unreplied',
-              durationMs: Number(d.durationMs ?? 0),
-              permalinkUrl: String(d.permalinkUrl ?? ''),
-              createdAt: d.createdAt ?? null,
-              updatedAt: d.updatedAt ?? null,
-            });
-          }
-        }),
-      );
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, MISSED_SLA_COLLECTION);
-    }
-  }
+  const sb = requireSupabase();
 
   const nowIso = new Date().toISOString().slice(0, SCHEMA_LIMITS.LAST_SYNCED_MAX);
-  const WRITE_CHUNK = 5;
-  let saved = 0;
+  const rowsToUpsert: Array<Record<string, unknown>> = [];
 
-  for (let i = 0; i < validCandidates.length; i += WRITE_CHUNK) {
-    const chunk = validCandidates.slice(i, i + WRITE_CHUNK);
-    const batch = writeBatch(db);
-    let ops = 0;
+  for (const c of candidates) {
+    if (
+      !SCHEMA_LIMITS.ID_PATTERN.test(c.alertId) ||
+      !SCHEMA_LIMITS.ID_PATTERN.test(c.interaction.id) ||
+      !SCHEMA_LIMITS.ID_PATTERN.test(c.interaction.externalId) ||
+      !SCHEMA_LIMITS.DATE_PATTERN.test(c.interaction.date)
+    ) {
+      continue;
+    }
 
-    for (const c of chunk) {
-      const it = c.interaction;
-      const pageName = sanitizeText(c.pageName, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
-      const actorName =
-        sanitizeText(it.actorName, SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកប្រើប្រាស់ Facebook';
-      const message = sanitizeText(it.message || '', SCHEMA_LIMITS.NOTE_MAX);
-      const responderId = (it.responderId || '')
+    const it = c.interaction;
+    const pageName = sanitizeText(c.pageName, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
+    const actorName =
+      sanitizeText(it.actorName, SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកប្រើប្រាស់ Facebook';
+    const message = sanitizeText(it.message || '', SCHEMA_LIMITS.NOTE_MAX);
+    const responderId = (it.responderId || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
+    const responderName = sanitizeText(it.responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX);
+    const replyMessage = sanitizeText(it.replyMessage || '', SCHEMA_LIMITS.NOTE_MAX);
+    const repliedAt = sanitizeText(it.repliedAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
+    const permalinkUrl = sanitizeText(it.permalinkUrl || '', SCHEMA_LIMITS.PERMALINK_MAX);
+    const safeDurationMs = clampInt(c.durationMs, 0, 31536000000);
+
+    const existing = existingAlertsById.get(c.alertId);
+    if (existing) {
+      const needsUpdate =
+        existing.status !== c.status ||
+        (c.status === 'replied_late' &&
+          (existing.responderName !== responderName ||
+            existing.repliedAt !== repliedAt ||
+            existing.durationMs !== safeDurationMs)) ||
+        existing.pageName !== pageName ||
+        existing.actorName !== actorName;
+      if (!needsUpdate) continue;
+    }
+
+    rowsToUpsert.push({
+      id: c.alertId,
+      owner_id: uid,
+      page_id: it.pageId,
+      fb_page_id: (it.fbPageId || '')
         .replace(/[^a-zA-Z0-9_-]/g, '')
-        .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
-      const responderName = sanitizeText(it.responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX);
-      const replyMessage = sanitizeText(it.replyMessage || '', SCHEMA_LIMITS.NOTE_MAX);
-      const repliedAt = sanitizeText(it.repliedAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
-      const permalinkUrl = sanitizeText(it.permalinkUrl || '', SCHEMA_LIMITS.PERMALINK_MAX);
-      const safeDurationMs = clampInt(c.durationMs, 0, 31536000000);
-
-      const existing = existingSnapshotMap.get(c.alertId);
-      const docRef = doc(db, MISSED_SLA_COLLECTION, c.alertId);
-
-      if (existing) {
-        const needsUpdate =
-          existing.status !== c.status ||
-          (c.status === 'replied_late' &&
-            (existing.responderName !== responderName ||
-              existing.repliedAt !== repliedAt ||
-              existing.durationMs !== safeDurationMs)) ||
-          existing.pageName !== pageName ||
-          existing.actorName !== actorName;
-
-        if (!needsUpdate) continue;
-
-        batch.update(docRef, {
-          pageName,
-          actorName,
-          message,
-          responderId,
-          responderName,
-          replyMessage,
-          repliedAt,
-          status: c.status,
-          durationMs: safeDurationMs,
-          permalinkUrl,
-          updatedAt: serverTimestamp(),
-        });
-        ops += 1;
-      } else {
-        batch.set(docRef, {
-          ownerId: uid,
-          pageId: it.pageId,
-          fbPageId: (it.fbPageId || '')
-            .replace(/[^a-zA-Z0-9_-]/g, '')
-            .slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX),
-          pageName,
-          interactionId: it.id,
-          interactionType: it.interactionType === 'chat' ? 'chat' : 'comment',
-          externalId: it.externalId,
-          actorId: (it.actorId || '')
-            .replace(/[^a-zA-Z0-9_-]/g, '')
-            .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX),
-          actorName,
-          message,
-          date: it.date,
-          occurredAt: sanitizeText(it.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX),
-          detectedOverdueAt: nowIso,
-          responderId,
-          responderName,
-          replyMessage,
-          repliedAt,
-          status: c.status,
-          durationMs: safeDurationMs,
-          permalinkUrl,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        ops += 1;
-      }
-    }
-
-    if (ops > 0) {
-      try {
-        await batch.commit();
-        saved += ops;
-      } catch {
-        // Retry each candidate individually using fresh server state so one stale/conflicting doc never blocks the batch
-        let lastErr: unknown = null;
-        let lastFailedId = chunk[0]?.alertId ?? '';
-        for (const c of chunk) {
-          const it = c.interaction;
-          const docRef = doc(db, MISSED_SLA_COLLECTION, c.alertId);
-          const pageName = sanitizeText(c.pageName, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
-          const actorName =
-            sanitizeText(it.actorName, SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកប្រើប្រាស់ Facebook';
-          const message = sanitizeText(it.message || '', SCHEMA_LIMITS.NOTE_MAX);
-          const responderId = (it.responderId || '')
-            .replace(/[^a-zA-Z0-9_-]/g, '')
-            .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX);
-          const responderName = sanitizeText(it.responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX);
-          const replyMessage = sanitizeText(it.replyMessage || '', SCHEMA_LIMITS.NOTE_MAX);
-          const repliedAt = sanitizeText(it.repliedAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX);
-          const permalinkUrl = sanitizeText(it.permalinkUrl || '', SCHEMA_LIMITS.PERMALINK_MAX);
-          const safeDurationMs = clampInt(c.durationMs, 0, 31536000000);
-          try {
-            const liveSnap = await getDocFromServer(docRef);
-            if (liveSnap.exists()) {
-              await updateDoc(docRef, {
-                pageName,
-                actorName,
-                message,
-                responderId,
-                responderName,
-                replyMessage,
-                repliedAt,
-                status: c.status,
-                durationMs: safeDurationMs,
-                permalinkUrl,
-                updatedAt: serverTimestamp(),
-              });
-            } else {
-              await setDoc(docRef, {
-                ownerId: uid,
-                pageId: it.pageId,
-                fbPageId: (it.fbPageId || '')
-                  .replace(/[^a-zA-Z0-9_-]/g, '')
-                  .slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX),
-                pageName,
-                interactionId: it.id,
-                interactionType: it.interactionType === 'chat' ? 'chat' : 'comment',
-                externalId: it.externalId,
-                actorId: (it.actorId || '')
-                  .replace(/[^a-zA-Z0-9_-]/g, '')
-                  .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX),
-                actorName,
-                message,
-                date: it.date,
-                occurredAt: sanitizeText(it.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX),
-                detectedOverdueAt: nowIso,
-                responderId,
-                responderName,
-                replyMessage,
-                repliedAt,
-                status: c.status,
-                durationMs: safeDurationMs,
-                permalinkUrl,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            }
-            saved += 1;
-          } catch (singleErr) {
-            lastErr = singleErr;
-            lastFailedId = c.alertId;
-          }
-        }
-        if (lastErr) {
-          handleFirestoreError(
-            lastErr,
-            OperationType.WRITE,
-            `${MISSED_SLA_COLLECTION}/${lastFailedId}`,
-          );
-        }
-      }
-    }
+        .slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX),
+      page_name: pageName,
+      interaction_id: it.id,
+      interaction_type: it.interactionType === 'chat' ? 'chat' : 'comment',
+      external_id: it.externalId,
+      actor_id: (it.actorId || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, SCHEMA_LIMITS.ACTOR_ID_MAX),
+      actor_name: actorName,
+      message,
+      date: it.date,
+      occurred_at: sanitizeText(it.occurredAt || '', SCHEMA_LIMITS.LAST_SYNCED_MAX),
+      detected_overdue_at: existing?.detectedOverdueAt || nowIso,
+      responder_id: responderId,
+      responder_name: responderName,
+      reply_message: replyMessage,
+      replied_at: repliedAt,
+      status: c.status,
+      duration_ms: safeDurationMs,
+      permalink_url: permalinkUrl,
+    });
   }
 
-  return saved;
+  if (rowsToUpsert.length === 0) return 0;
+
+  const CHUNK = 100;
+  for (let i = 0; i < rowsToUpsert.length; i += CHUNK) {
+    const chunk = rowsToUpsert.slice(i, i + CHUNK);
+    const { error } = await sb.from(MISSED_SLA_TABLE).upsert(chunk, { onConflict: 'id' });
+    if (error) handleFirestoreError(error, OperationType.WRITE, MISSED_SLA_TABLE);
+  }
+
+  return rowsToUpsert.length;
 }
 
 export async function deleteMissedSlaAlert(alertId: string): Promise<void> {
-  const docRef = doc(db, MISSED_SLA_COLLECTION, alertId);
-  try {
-    await deleteDoc(docRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${MISSED_SLA_COLLECTION}/${alertId}`);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from(MISSED_SLA_TABLE).delete().eq('id', alertId);
+  if (error) handleFirestoreError(error, OperationType.DELETE, `${MISSED_SLA_TABLE}/${alertId}`);
 }
 
 export async function deleteMissedSlaAlertsBatch(alertIds: string[]): Promise<void> {
   if (alertIds.length === 0) return;
+  const sb = requireSupabase();
   const CHUNK = 100;
   for (let i = 0; i < alertIds.length; i += CHUNK) {
     const chunk = alertIds.slice(i, i + CHUNK);
-    const batch = writeBatch(db);
-    for (const id of chunk) {
-      batch.delete(doc(db, MISSED_SLA_COLLECTION, id));
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        OperationType.DELETE,
-        `${MISSED_SLA_COLLECTION}/${chunk[0] ?? ''}`,
-      );
-    }
-  }
-}
-
-async function deleteAllOwnedDocsInCollection(collectionName: string, uid: string): Promise<void> {
-  const MAX_PASSES = 30;
-  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    const q = query(
-      collection(db, collectionName),
-      where('ownerId', '==', uid),
-      limit(300),
-    );
-    let snap;
-    try {
-      snap = await getDocs(q);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, collectionName);
-      return;
-    }
-    if (snap.empty) return;
-
-    const CHUNK = 100;
-    for (let i = 0; i < snap.docs.length; i += CHUNK) {
-      const chunk = snap.docs.slice(i, i + CHUNK);
-      const batch = writeBatch(db);
-      for (const d of chunk) {
-        batch.delete(d.ref);
-      }
-      try {
-        await batch.commit();
-      } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${chunk[0]?.id ?? ''}`);
-      }
-    }
-
-    if (snap.docs.length < 300) return;
+    const { error } = await sb.from(MISSED_SLA_TABLE).delete().in('id', chunk);
+    if (error) handleFirestoreError(error, OperationType.DELETE, MISSED_SLA_TABLE);
   }
 }
 
 export async function clearAllUserReportsData(uid: string): Promise<void> {
-  await Promise.all([
-    deleteAllOwnedDocsInCollection(REPORTS_COLLECTION, uid),
-    deleteAllOwnedDocsInCollection(INTERACTIONS_COLLECTION, uid),
-    deleteAllOwnedDocsInCollection(MISSED_SLA_COLLECTION, uid),
+  const sb = requireSupabase();
+  const [r1, r2, r3] = await Promise.all([
+    sb.from(REPORTS_TABLE).delete().eq('owner_id', uid),
+    sb.from(INTERACTIONS_TABLE).delete().eq('owner_id', uid),
+    sb.from(MISSED_SLA_TABLE).delete().eq('owner_id', uid),
   ]);
+  if (r1.error) handleFirestoreError(r1.error, OperationType.DELETE, REPORTS_TABLE);
+  if (r2.error) handleFirestoreError(r2.error, OperationType.DELETE, INTERACTIONS_TABLE);
+  if (r3.error) handleFirestoreError(r3.error, OperationType.DELETE, MISSED_SLA_TABLE);
 }
 
 function formatDateOffset(daysAgo: number): string {
@@ -1896,86 +1217,79 @@ function formatDateOffset(daysAgo: number): string {
 }
 
 export async function seedSampleData(uid: string): Promise<void> {
-  const page1Ref = doc(collection(db, PAGES_COLLECTION));
-  const page2Ref = doc(collection(db, PAGES_COLLECTION));
+  const sb = requireSupabase();
+  const page1Id = generateRecordId('pg');
+  const page2Id = generateRecordId('pg');
 
   const samplePages = [
     {
-      ref: page1Ref,
+      id: page1Id,
+      owner_id: uid,
       name: 'Angkor Urban Fashion',
       category: 'លក់សម្លៀកបំពាក់',
-      pageHandle: 'fb.com/angkorurbanfashion',
-      dailyChatTarget: 45,
-      dailyCommentTarget: 30,
+      page_handle: 'fb.com/angkorurbanfashion',
+      fb_page_id: '',
+      auto_sync_enabled: false,
+      last_synced_at: '',
+      daily_chat_target: 45,
+      daily_comment_target: 30,
+      is_active: true,
     },
     {
-      ref: page2Ref,
+      id: page2Id,
+      owner_id: uid,
       name: 'Phnom Penh Tech Hub',
       category: 'គ្រឿងអេឡិចត្រូនិច',
-      pageHandle: 'fb.com/pptechhub',
-      dailyChatTarget: 35,
-      dailyCommentTarget: 25,
+      page_handle: 'fb.com/pptechhub',
+      fb_page_id: '',
+      auto_sync_enabled: false,
+      last_synced_at: '',
+      daily_chat_target: 35,
+      daily_comment_target: 25,
+      is_active: true,
     },
   ];
 
-  try {
-    const pagesBatch = writeBatch(db);
-    samplePages.forEach((p) => {
-      pagesBatch.set(p.ref, {
-        ownerId: uid,
-        name: p.name,
-        category: p.category,
-        pageHandle: p.pageHandle,
-        fbPageId: '',
-        autoSyncEnabled: false,
-        dailyChatTarget: p.dailyChatTarget,
-        dailyCommentTarget: p.dailyCommentTarget,
-        isActive: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-    await pagesBatch.commit();
+  const { error: pagesErr } = await sb.from(PAGES_TABLE).insert(samplePages);
+  if (pagesErr) handleFirestoreError(pagesErr, OperationType.WRITE, PAGES_TABLE);
 
-    const sampleMetrics = [
-      { daysAgo: 3, p1Chat: 38, p1Com: 24, p1Note: 'Post ម៉ូតអាវថ្មី', p2Chat: 29, p2Com: 19, p2Note: 'Review កាសថ្មី' },
-      { daysAgo: 2, p1Chat: 46, p1Com: 31, p1Note: 'Boost Video ផ្សព្វផ្សាយ', p2Chat: 34, p2Com: 22, p2Note: 'ប្រូម៉ូសិនចុងសប្តាហ៍' },
-      { daysAgo: 1, p1Chat: 52, p1Com: 37, p1Note: 'Live លក់ពេលល្ងាច', p2Chat: 41, p2Com: 28, p2Note: 'សំណួរអំពីតម្លៃ Laptop' },
-      { daysAgo: 0, p1Chat: 49, p1Com: 29, p1Note: 'របាយការណ៍ប្រចាំថ្ងៃនេះ', p2Chat: 37, p2Com: 25, p2Note: 'អតិថិជនសួរពីការដឹកជញ្ជូន' },
-    ];
+  const sampleMetrics = [
+    { daysAgo: 3, p1Chat: 38, p1Com: 24, p1Note: 'Post ម៉ូតអាវថ្មី', p2Chat: 29, p2Com: 19, p2Note: 'Review កាសថ្មី' },
+    { daysAgo: 2, p1Chat: 46, p1Com: 31, p1Note: 'Boost Video ផ្សព្វផ្សាយ', p2Chat: 34, p2Com: 22, p2Note: 'ប្រូម៉ូសិនចុងសប្តាហ៍' },
+    { daysAgo: 1, p1Chat: 52, p1Com: 37, p1Note: 'Live លក់ពេលល្ងាច', p2Chat: 41, p2Com: 28, p2Note: 'សំណួរអំពីតម្លៃ Laptop' },
+    { daysAgo: 0, p1Chat: 49, p1Com: 29, p1Note: 'របាយការណ៍ប្រចាំថ្ងៃនេះ', p2Chat: 37, p2Com: 25, p2Note: 'អតិថិជនសួរពីការដឹកជញ្ជូន' },
+  ];
 
-    const reportsBatch = writeBatch(db);
-    sampleMetrics.forEach((row) => {
-      const dateStr = formatDateOffset(row.daysAgo);
-      reportsBatch.set(doc(db, REPORTS_COLLECTION, buildReportId(page1Ref.id, dateStr)), {
-        ownerId: uid,
-        pageId: page1Ref.id,
-        pageName: samplePages[0].name,
+  const reportRows = sampleMetrics.flatMap((row) => {
+    const dateStr = formatDateOffset(row.daysAgo);
+    return [
+      {
+        id: buildReportId(page1Id, dateStr),
+        owner_id: uid,
+        page_id: page1Id,
+        page_name: samplePages[0].name,
         date: dateStr,
-        chatCount: row.p1Chat,
-        commentCount: row.p1Com,
+        chat_count: row.p1Chat,
+        comment_count: row.p1Com,
         note: row.p1Note,
-        syncSource: 'manual',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      reportsBatch.set(doc(db, REPORTS_COLLECTION, buildReportId(page2Ref.id, dateStr)), {
-        ownerId: uid,
-        pageId: page2Ref.id,
-        pageName: samplePages[1].name,
+        sync_source: 'manual',
+      },
+      {
+        id: buildReportId(page2Id, dateStr),
+        owner_id: uid,
+        page_id: page2Id,
+        page_name: samplePages[1].name,
         date: dateStr,
-        chatCount: row.p2Chat,
-        commentCount: row.p2Com,
+        chat_count: row.p2Chat,
+        comment_count: row.p2Com,
         note: row.p2Note,
-        syncSource: 'manual',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-    await reportsBatch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `${PAGES_COLLECTION} & ${REPORTS_COLLECTION}`);
-  }
+        sync_source: 'manual',
+      },
+    ];
+  });
+
+  const { error: reportsErr } = await sb.from(REPORTS_TABLE).upsert(reportRows, { onConflict: 'id' });
+  if (reportsErr) handleFirestoreError(reportsErr, OperationType.WRITE, REPORTS_TABLE);
 }
 
 function sanitizeBotHttpsUrl(raw: string): string {
@@ -2009,9 +1323,8 @@ function sanitizeChatBotSteps(rawSteps?: ChatBotStep[]): ChatBotStep[] {
     const type: ChatBotStepType =
       raw.type === 'image' || raw.type === 'audio' || raw.type === 'video' ? raw.type : 'text';
     const id =
-      (raw.id || `step_${valid.length}`)
-        .replace(/[^a-zA-Z0-9_-]/g, '')
-        .slice(0, 64) || `step_${valid.length}`;
+      (raw.id || `step_${valid.length}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) ||
+      `step_${valid.length}`;
     const delaySeconds = clampInt(raw.delaySeconds ?? 0, 0, SCHEMA_LIMITS.BOT_STEP_DELAY_MAX);
     const text = type === 'text' ? (raw.text || '').trim().slice(0, SCHEMA_LIMITS.BOT_TEXT_MAX) : '';
     const dataUrl =
@@ -2020,8 +1333,7 @@ function sanitizeChatBotSteps(rawSteps?: ChatBotStep[]): ChatBotStep[] {
         : type === 'audio'
           ? sanitizeBotDataUrl(raw.dataUrl || '', 'audio')
           : '';
-    const url =
-      type === 'text' || dataUrl ? '' : sanitizeBotHttpsUrl(raw.url || '');
+    const url = type === 'text' || dataUrl ? '' : sanitizeBotHttpsUrl(raw.url || '');
     const name = type === 'text' ? '' : sanitizeText(raw.name || '', SCHEMA_LIMITS.BOT_NAME_MAX);
 
     if (type === 'text' && !text) continue;
@@ -2033,20 +1345,15 @@ function sanitizeChatBotSteps(rawSteps?: ChatBotStep[]): ChatBotStep[] {
   return valid;
 }
 
-function normalizeChatBotPayload(input: ChatBotInput) {
-  const pageId = (input.pageId || '')
-    .replace(/[^a-zA-Z0-9_-]/g, '')
-    .slice(0, 128);
+function normalizeChatBotRow(input: ChatBotInput) {
+  const pageId = (input.pageId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const title = sanitizeText(input.title, SCHEMA_LIMITS.BOT_TITLE_MAX) || 'Bot';
   const category = sanitizeText(input.category || '', SCHEMA_LIMITS.BOT_CATEGORY_MAX);
   const emoji = sanitizeText(input.emoji || '', SCHEMA_LIMITS.BOT_EMOJI_MAX);
   const steps = sanitizeChatBotSteps(input.steps);
   const usingSteps = steps.length > 0;
 
-  // When using multi-step sequence, keep legacy media fields empty to avoid duplicating base64 payloads
-  const text = usingSteps
-    ? ''
-    : (input.text || '').trim().slice(0, SCHEMA_LIMITS.BOT_TEXT_MAX);
+  const text = usingSteps ? '' : (input.text || '').trim().slice(0, SCHEMA_LIMITS.BOT_TEXT_MAX);
   const imageDataUrl = usingSteps ? '' : sanitizeBotDataUrl(input.imageDataUrl, 'image');
   const imageUrl = usingSteps || imageDataUrl ? '' : sanitizeBotHttpsUrl(input.imageUrl);
   const audioDataUrl = usingSteps ? '' : sanitizeBotDataUrl(input.audioDataUrl, 'audio');
@@ -2075,22 +1382,22 @@ function normalizeChatBotPayload(input: ChatBotInput) {
   }
 
   return {
-    pageId,
-    pageName,
+    page_id: pageId,
+    page_name: pageName,
     title,
     category,
     emoji,
     text,
-    imageDataUrl,
-    imageUrl,
-    audioDataUrl,
-    audioUrl,
-    audioName,
-    videoUrl,
-    videoName,
+    image_data_url: imageDataUrl,
+    image_url: imageUrl,
+    audio_data_url: audioDataUrl,
+    audio_url: audioUrl,
+    audio_name: audioName,
+    video_url: videoUrl,
+    video_name: videoName,
     steps,
-    sortOrder,
-    isActive,
+    sort_order: sortOrder,
+    is_active: isActive,
   };
 }
 
@@ -2099,114 +1406,82 @@ export function subscribeChatBots(
   onData: (bots: ChatBot[]) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const q = query(
-    collection(db, CHAT_BOTS_COLLECTION),
-    where('ownerId', '==', uid),
-    limit(200),
-  );
+  if (!supabase) {
+    onData([]);
+    return () => {};
+  }
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: ChatBot[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const rawSteps = Array.isArray(d.steps) ? (d.steps as Array<Record<string, unknown>>) : [];
-        const steps: ChatBotStep[] = rawSteps.slice(0, SCHEMA_LIMITS.BOT_MAX_STEPS).map((s, idx) => ({
-          id: String(s?.id ?? `step_${idx}`),
-          type:
-            s?.type === 'image' || s?.type === 'audio' || s?.type === 'video' ? s.type : 'text',
-          delaySeconds: clampInt(Number(s?.delaySeconds ?? 0), 0, SCHEMA_LIMITS.BOT_STEP_DELAY_MAX),
-          text: String(s?.text ?? ''),
-          dataUrl: String(s?.dataUrl ?? ''),
-          url: String(s?.url ?? ''),
-          name: String(s?.name ?? ''),
-        }));
-        return {
-          id: docSnap.id,
-          ownerId: String(d.ownerId ?? ''),
-          pageId: String(d.pageId ?? ''),
-          pageName: String(d.pageName ?? ''),
-          title: String(d.title ?? ''),
-          category: String(d.category ?? ''),
-          emoji: String(d.emoji ?? ''),
-          text: String(d.text ?? ''),
-          imageDataUrl: String(d.imageDataUrl ?? ''),
-          imageUrl: String(d.imageUrl ?? ''),
-          audioDataUrl: String(d.audioDataUrl ?? ''),
-          audioUrl: String(d.audioUrl ?? ''),
-          audioName: String(d.audioName ?? ''),
-          videoUrl: String(d.videoUrl ?? ''),
-          videoName: String(d.videoName ?? ''),
-          steps,
-          sortOrder: Number(d.sortOrder ?? 0),
-          isActive: Boolean(d.isActive ?? true),
-          createdAt: d.createdAt ?? null,
-          updatedAt: d.updatedAt ?? null,
-        };
-      });
-      items.sort((a, b) => {
-        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-        return a.title.localeCompare(b.title, 'km');
-      });
-      onData(items);
-    },
-    (error) => {
+  let active = true;
+  const load = async () => {
+    const { data, error } = await supabase!
+      .from(CHAT_BOTS_TABLE)
+      .select('*')
+      .eq('owner_id', uid)
+      .limit(200);
+    if (!active) return;
+    if (error) {
       try {
-        handleFirestoreError(error, OperationType.LIST, CHAT_BOTS_COLLECTION);
+        handleFirestoreError(error, OperationType.LIST, CHAT_BOTS_TABLE);
       } catch (wrapped) {
         onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
       }
-    },
-  );
+      return;
+    }
+    const items = ((data || []) as Array<Record<string, unknown>>).map(mapChatBotRow);
+    items.sort((a, b) => {
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      return a.title.localeCompare(b.title, 'km');
+    });
+    onData(items);
+  };
+
+  const debounced = createDebouncedRefetch(load);
+  void load();
+
+  const channel = supabase
+    .channel(`chat_bots_${uid}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: CHAT_BOTS_TABLE, filter: `owner_id=eq.${uid}` },
+      () => debounced.trigger(),
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    debounced.cancel();
+    void supabase!.removeChannel(channel);
+  };
 }
 
 export async function createChatBot(uid: string, input: ChatBotInput): Promise<string> {
-  const payload = normalizeChatBotPayload(input);
-  const botRef = doc(collection(db, CHAT_BOTS_COLLECTION));
-  try {
-    await setDoc(botRef, {
-      ownerId: uid,
-      ...payload,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return botRef.id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `${CHAT_BOTS_COLLECTION}/${botRef.id}`);
-  }
+  const sb = requireSupabase();
+  const payload = normalizeChatBotRow(input);
+  const id = generateRecordId('bot');
+  const { error } = await sb.from(CHAT_BOTS_TABLE).insert({
+    id,
+    owner_id: uid,
+    ...payload,
+  });
+  if (error) handleFirestoreError(error, OperationType.CREATE, `${CHAT_BOTS_TABLE}/${id}`);
+  return id;
 }
 
 export async function updateChatBot(botId: string, input: ChatBotInput): Promise<void> {
-  const payload = normalizeChatBotPayload(input);
-  const botRef = doc(db, CHAT_BOTS_COLLECTION, botId);
-  try {
-    await updateDoc(botRef, {
-      ...payload,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${CHAT_BOTS_COLLECTION}/${botId}`);
-  }
+  const sb = requireSupabase();
+  const payload = normalizeChatBotRow(input);
+  const { error } = await sb.from(CHAT_BOTS_TABLE).update(payload).eq('id', botId);
+  if (error) handleFirestoreError(error, OperationType.UPDATE, `${CHAT_BOTS_TABLE}/${botId}`);
 }
 
 export async function toggleChatBotActive(botId: string, isActive: boolean): Promise<void> {
-  const botRef = doc(db, CHAT_BOTS_COLLECTION, botId);
-  try {
-    await updateDoc(botRef, {
-      isActive,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `${CHAT_BOTS_COLLECTION}/${botId}`);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from(CHAT_BOTS_TABLE).update({ is_active: isActive }).eq('id', botId);
+  if (error) handleFirestoreError(error, OperationType.UPDATE, `${CHAT_BOTS_TABLE}/${botId}`);
 }
 
 export async function deleteChatBot(botId: string): Promise<void> {
-  const botRef = doc(db, CHAT_BOTS_COLLECTION, botId);
-  try {
-    await deleteDoc(botRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${CHAT_BOTS_COLLECTION}/${botId}`);
-  }
+  const sb = requireSupabase();
+  const { error } = await sb.from(CHAT_BOTS_TABLE).delete().eq('id', botId);
+  if (error) handleFirestoreError(error, OperationType.DELETE, `${CHAT_BOTS_TABLE}/${botId}`);
 }
-
