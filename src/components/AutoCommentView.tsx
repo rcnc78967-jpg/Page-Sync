@@ -5,7 +5,6 @@ import {
   Comment3D,
   Edit3D,
   Plus3D,
-  Sync3D,
   Trash3D,
 } from './Icons3D';
 import {
@@ -16,7 +15,6 @@ import {
   retryCommentQueueItem,
   subscribeAutoCommentRules,
   subscribeCommentReplyQueue,
-  syncAutoCommentTokensAndWebhooks,
   toggleAutoCommentRuleActive,
   triggerProcessCommentQueue,
   updateAutoCommentRule,
@@ -144,7 +142,6 @@ export function AutoCommentView({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [tokenStatus, setTokenStatus] = useState<AutoCommentTokenStatus | null>(null);
-  const [syncingTokens, setSyncingTokens] = useState(false);
   const [processingQueue, setProcessingQueue] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(
@@ -210,6 +207,19 @@ export function AutoCommentView({
     };
   }, [uid, loadTokenStatus]);
 
+  // Quietly refresh token count a few times while automatic background Webhook sync completes
+  useEffect(() => {
+    if (!fbConnected || connectedPages.length === 0) return;
+    if (tokenStatus && tokenStatus.tokenCount >= connectedPages.length) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      void loadTokenStatus();
+      if (attempts >= 3) window.clearInterval(timer);
+    }, 6_000);
+    return () => window.clearInterval(timer);
+  }, [fbConnected, connectedPages.length, tokenStatus, loadTokenStatus]);
+
   // Gentle auto-processor only when the browser tab is visible and there are due pending jobs
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -255,39 +265,6 @@ export function AutoCommentView({
     return { activeRules, totalTriggered, pending, sent, failed };
   }, [rules, queueItems]);
 
-  const handleSyncTokensAndWebhook = async () => {
-    if (!fbConnected) {
-      setBanner({
-        kind: 'info',
-        text: 'សូមភ្ជាប់គណនី Facebook នៅក្នុងទំព័រ «ការកំណត់» ជាមុនសិន។',
-      });
-      return;
-    }
-    setSyncingTokens(true);
-    setBanner(null);
-    try {
-      const fbPageIds = connectedPages.map((p) => p.fbPageId);
-      const res = await syncAutoCommentTokensAndWebhooks(
-        fbPageIds.length > 0 ? fbPageIds : undefined,
-      );
-      await loadTokenStatus();
-      const feedNote =
-        res.feedSubscribedCount > 0
-          ? ` (Feed Webhook សកម្ម ${res.feedSubscribedCount} Page)`
-          : ' (ចំណាំ៖ សូមបើក field "feed" ក្នុង Meta Webhooks និងសិទ្ធិ pages_manage_engagement)';
-      setBanner({
-        kind: res.savedCount > 0 ? 'success' : 'info',
-        text: `បាន Sync Page Token ${res.savedCount} Page និងភ្ជាប់ Webhook ${res.subscribedCount} Page${feedNote}។`,
-      });
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'មិនអាច Sync សិទ្ធិ Page បានទេ។',
-      });
-    } finally {
-      setSyncingTokens(false);
-    }
-  };
 
 
   const handleRetryItem = async (queueId: string) => {
@@ -452,15 +429,6 @@ export function AutoCommentView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleSyncTokensAndWebhook}
-              disabled={syncingTokens}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-60 transition-colors whitespace-nowrap"
-            >
-              <Sync3D className="w-4 h-4" spin={syncingTokens} />
-              {syncingTokens ? 'កំពុង Sync…' : 'ភ្ជាប់ Webhook Feed & Sync សិទ្ធិ'}
-            </button>
 
             <button
               type="button"

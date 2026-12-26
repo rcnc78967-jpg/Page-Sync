@@ -881,10 +881,24 @@ function WorkspaceShell() {
     const key = `${uid}:${activeFbIds.join(',')}`;
     if (autoSubscribedFbKeyRef.current === key) return;
     autoSubscribedFbKeyRef.current = key;
-    void subscribeFacebookWebhooks(activeFbIds).catch(() => {
-      // Allow retry on next reload if network failed transiently
-      autoSubscribedFbKeyRef.current = '';
-    });
+    void subscribeFacebookWebhooks(activeFbIds)
+      .then((res) => {
+        if (res.subscribedCount > 0) {
+          setFbStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  webhookActive: true,
+                  webhookActivePages: Math.max(prev.webhookActivePages ?? 0, res.subscribedCount),
+                }
+              : prev,
+          );
+        }
+      })
+      .catch(() => {
+        // Allow retry on next reload if network failed transiently
+        autoSubscribedFbKeyRef.current = '';
+      });
   }, [authReady, uid, fbStatus?.connected, pagesLoaded, pages]);
 
   const runSyncForPages = useCallback(

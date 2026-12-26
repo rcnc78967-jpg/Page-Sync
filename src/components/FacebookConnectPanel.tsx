@@ -12,7 +12,6 @@ import {
 import {
   getFacebookAuthUrl,
   isTrustedOAuthOrigin,
-  subscribeFacebookWebhooks,
   type FacebookAccountInfo,
   type FacebookAuthStatus,
   type FacebookBusinessPortfolio,
@@ -68,11 +67,6 @@ export function FacebookConnectPanel({
   const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
-  const [subscribingWebhooks, setSubscribingWebhooks] = useState(false);
-  const [webhookMessage, setWebhookMessage] = useState<{
-    kind: 'success' | 'error';
-    text: string;
-  } | null>(null);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -196,42 +190,6 @@ export function FacebookConnectPanel({
     }
   };
 
-  const handleSubscribeWebhooks = async () => {
-    setSubscribingWebhooks(true);
-    setWebhookMessage(null);
-    try {
-      const targetIds = trackedPages
-        .filter((p) => p.isActive && Boolean(p.fbPageId))
-        .map((p) => p.fbPageId);
-      const res = await subscribeFacebookWebhooks(targetIds.length > 0 ? targetIds : undefined);
-      if (res.subscribedCount > 0 && res.failedCount === 0) {
-        setWebhookMessage({
-          kind: 'success',
-          text: `បានភ្ជាប់ Real-time Webhook ទៅ ${res.subscribedCount} Page ជោគជ័យ!`,
-        });
-      } else if (res.subscribedCount > 0) {
-        setWebhookMessage({
-          kind: 'success',
-          text: `បានភ្ជាប់ ${res.subscribedCount} Page ជោគជ័យ (បរាជ័យ ${res.failedCount} Page៖ ${res.errors[0]?.message ?? ''})`,
-        });
-      } else {
-        setWebhookMessage({
-          kind: 'error',
-          text:
-            res.errors[0]?.message ||
-            'មិនទាន់អាចភ្ជាប់ Webhook ទៅ Page បានទេ។ សូមប្រាកដថា Callback URL ត្រូវបាន Verify នៅក្នុង Meta App Dashboard ជាមុន។',
-        });
-      }
-      await onRefreshStatus();
-    } catch (err) {
-      setWebhookMessage({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'មិនអាចភ្ជាប់ Webhook ទៅ Page បានទេ។',
-      });
-    } finally {
-      setSubscribingWebhooks(false);
-    }
-  };
 
   const handleImport = async (fbPage: ManagedFacebookPage) => {
     setImportingId(fbPage.id);
@@ -593,43 +551,21 @@ export function FacebookConnectPanel({
           className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-5 space-y-3"
           style={{ '--stagger': 5 } as CSSProperties}
         >
-          <div className="border border-slate-200 rounded-lg bg-slate-50/80 p-3.5 text-xs text-slate-700 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <Zap3D className="w-4 h-4 shrink-0" />
-                <span className="font-semibold text-slate-900">Real-time Meta Webhook</span>
-                {status.webhookActive && (
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    កំពុងទទួលទិន្នន័យ Real-time ({status.webhookActivePages ?? 1} Page)
-                  </span>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleSubscribeWebhooks()}
-                disabled={subscribingWebhooks || managedPages.length === 0}
-                className="btn-animated inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 shadow-xs"
-              >
-                <Zap3D className="w-3.5 h-3.5" />
-                <span>
-                  {subscribingWebhooks ? 'កំពុងភ្ជាប់ Webhook...' : 'ភ្ជាប់ Webhook ទៅ Page'}
+          <div className="border border-slate-200 rounded-lg bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Zap3D className="w-4 h-4 shrink-0" />
+              <span className="font-semibold text-slate-900">Real-time Meta Webhook</span>
+              {status.webhookActive ? (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  កំពុងទទួលទិន្នន័យ Real-time ({status.webhookActivePages ?? 1} Page)
                 </span>
-              </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  ភ្ជាប់ស្វ័យប្រវត្តិ (`messages` + `feed`) ពេលអ្នកនាំចូល ឬបើក Page
+                </span>
+              )}
             </div>
-
-            {webhookMessage && (
-              <div
-                className={`p-2.5 rounded-md border text-xs ${
-                  webhookMessage.kind === 'success'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-red-50 border-red-200 text-red-700'
-                }`}
-              >
-                {webhookMessage.text}
-              </div>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">

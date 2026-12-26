@@ -490,14 +490,14 @@ export function InboxAutoReplyView({
         {fbConnected && tokenStatus && tokenStatus.tokenCount === 0 && (
           <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-amber-900">
             <span>
-              មិនទាន់មាន Page Token អ៊ិនគ្រីបនៅលើ Server ទេ។ សូមចុច «Sync សិទ្ធិ» ក្នុងទំព័រ Auto Comment ដើម្បីប្រើរួមគ្នា។
+              ប្រព័ន្ធកំពុងភ្ជាប់ Webhook និង Sync Page Token ដោយស្វ័យប្រវត្តិ។ ប្រសិនបើនៅតែ 0 សូមភ្ជាប់គណនី Facebook ឡើងវិញក្នុងទំព័រ «ការកំណត់»។
             </span>
             <button
               type="button"
-              onClick={onNavigateAutoComment}
+              onClick={onNavigateSettings}
               className="px-3 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium whitespace-nowrap self-start sm:self-auto"
             >
-              ទៅ Auto Comment (Sync សិទ្ធិ)
+              ទៅការកំណត់
             </button>
           </div>
         )}
