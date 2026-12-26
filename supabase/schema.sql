@@ -778,6 +778,209 @@ begin
   end loop;
 end $$;
 
+-- ----------------------------------------------------------------------------
+-- 10. SaaS Membership Plans, Page Quotas & Monthly Auto-Reply Usage Metering
+-- ----------------------------------------------------------------------------
+
+alter table public.user_licenses
+  add column if not exists plan_tier text not null default 'trial',
+  add column if not exists max_pages integer not null default 3,
+  add column if not exists monthly_message_limit integer not null default 500;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'user_licenses_plan_tier_check'
+  ) then
+    alter table public.user_licenses
+      add constraint user_licenses_plan_tier_check
+      check (plan_tier in ('trial', 'starter', 'pro', 'business', 'developer'));
+  end if;
+  if not exists (
+    select 1 from pg_constraint where conname = 'user_licenses_max_pages_check'
+  ) then
+    alter table public.user_licenses
+      add constraint user_licenses_max_pages_check
+      check (max_pages between 1 and 500);
+  end if;
+  if not exists (
+    select 1 from pg_constraint where conname = 'user_licenses_monthly_message_limit_check'
+  ) then
+    alter table public.user_licenses
+      add constraint user_licenses_monthly_message_limit_check
+      check (monthly_message_limit between 0 and 10000000);
+  end if;
+end $$;
+
+-- Backfill existing developer & paid rows cleanly
+update public.user_licenses
+  set plan_tier = 'developer', max_pages = 500, monthly_message_limit = 0
+  where plan = 'developer' and plan_tier = 'trial';
+
+update public.user_licenses
+  set plan_tier = 'pro', max_pages = 10, monthly_message_limit = 10000
+  where plan = 'paid' and plan_tier = 'trial';
+
+-- Harden license update guard so regular users cannot tamper with plan quotas
+create or replace function public.enforce_user_license_update_guard()
+returns trigger
+language plpgsql
+set search_path = public, auth
+as $$
+begin
+  if current_user in ('postgres', 'service_role') then
+    return new;
+  end if;
+
+  if public.is_master_developer() then
+    new.user_id = old.user_id;
+    new.email = old.email;
+    new.trial_started_at_ms = old.trial_started_at_ms;
+    new.created_at = old.created_at;
+    return new;
+  end if;
+
+  if new.user_id is distinct from old.user_id
+     or new.email is distinct from old.email
+     or new.status is distinct from old.status
+     or new.plan is distinct from old.plan
+     or new.plan_tier is distinct from old.plan_tier
+     or new.max_pages is distinct from old.max_pages
+     or new.monthly_message_limit is distinct from old.monthly_message_limit
+     or new.trial_started_at_ms is distinct from old.trial_started_at_ms
+     or new.expires_at_ms is distinct from old.expires_at_ms
+     or new.note is distinct from old.note
+     or new.created_at is distinct from old.created_at then
+    raise exception 'Only the Master Developer can modify license status, plan, quotas, expiry, or notes.';
+  end if;
+
+  return new;
+end;
+$$;
+
+-- Monthly Auto-Reply Usage Table (server/service_role writes only)
+create table if not exists public.usage_monthly (
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  month_key text not null check (month_key ~ '^\d{4}-\d{2}$'),
+  comment_replies_sent integer not null default 0 check (comment_replies_sent >= 0),
+  inbox_replies_sent integer not null default 0 check (inbox_replies_sent >= 0),
+  total_replies_sent integer generated always as (comment_replies_sent + inbox_replies_sent) stored,
+  updated_at timestamptz not null default now(),
+  primary key (owner_id, month_key)
+);
+
+create index if not exists idx_usage_monthly_month_key on public.usage_monthly(month_key);
+
+drop trigger if exists trg_usage_monthly_updated_at on public.usage_monthly;
+create trigger trg_usage_monthly_updated_at before update on public.usage_monthly
+  for each row execute function public.set_updated_at();
+
+alter table public.usage_monthly enable row level security;
+
+drop policy if exists "usage_monthly_select_own_or_dev" on public.usage_monthly;
+create policy "usage_monthly_select_own_or_dev" on public.usage_monthly for select
+  using (
+    public.is_verified_user()
+    and (auth.uid() = owner_id or public.is_master_developer())
+  );
+
+revoke all on table public.usage_monthly from anon;
+revoke insert, update, delete on table public.usage_monthly from authenticated;
+grant select on table public.usage_monthly to authenticated;
+grant select, insert, update, delete on table public.usage_monthly to service_role;
+
+-- Atomic Usage Increment RPC (SERVER service_role ONLY)
+create or replace function public.increment_monthly_usage(
+  p_owner_id uuid,
+  p_month_key text,
+  p_kind text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if p_kind = 'comment' then
+    insert into public.usage_monthly (owner_id, month_key, comment_replies_sent, inbox_replies_sent)
+    values (p_owner_id, p_month_key, 1, 0)
+    on conflict (owner_id, month_key)
+    do update set
+      comment_replies_sent = public.usage_monthly.comment_replies_sent + 1,
+      updated_at = now();
+  elsif p_kind = 'inbox' then
+    insert into public.usage_monthly (owner_id, month_key, comment_replies_sent, inbox_replies_sent)
+    values (p_owner_id, p_month_key, 0, 1)
+    on conflict (owner_id, month_key)
+    do update set
+      inbox_replies_sent = public.usage_monthly.inbox_replies_sent + 1,
+      updated_at = now();
+  else
+    raise exception 'Invalid usage kind: %', p_kind;
+  end if;
+end;
+$$;
+
+revoke all on function public.increment_monthly_usage(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.increment_monthly_usage(uuid, text, text) to service_role;
+
+-- Enforce max_pages quota at database level on page insert
+create or replace function public.enforce_page_quota()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_max_pages integer;
+  v_plan_tier text;
+  v_email text;
+  v_current_count integer;
+begin
+  if current_user in ('postgres', 'service_role') then
+    return new;
+  end if;
+
+  if public.is_master_developer() then
+    return new;
+  end if;
+
+  select max_pages, plan_tier, lower(email)
+    into v_max_pages, v_plan_tier, v_email
+    from public.user_licenses
+    where user_id = new.owner_id;
+
+  if v_email = 'darahouthr@gmail.com' or v_plan_tier = 'developer' then
+    return new;
+  end if;
+
+  v_max_pages := coalesce(v_max_pages, 3);
+
+  select count(*)::integer
+    into v_current_count
+    from public.pages
+    where owner_id = new.owner_id;
+
+  if v_current_count >= v_max_pages then
+    raise exception 'PAGE_LIMIT_REACHED:%/%', v_current_count, v_max_pages;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_pages_enforce_quota on public.pages;
+create trigger trg_pages_enforce_quota before insert on public.pages
+  for each row execute function public.enforce_page_quota();
+
+do $$
+begin
+  execute 'alter publication supabase_realtime add table public.usage_monthly';
+exception
+  when duplicate_object then null;
+  when undefined_object then null;
+end $$;
+
 
 
 

@@ -8,6 +8,7 @@ import {
 } from './facebookGraph.ts';
 import type { ManagedFacebookPageSecret } from './oauthHelpers.ts';
 import { getFeedWebhookMeta, type WebhookFeedCommentEvent } from './realtimeHub.ts';
+import { checkUserAutoReplyQuota, recordAutoReplyUsage } from './quotaService.ts';
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from './supabaseAdmin.ts';
 
 const NUMERIC_ID_REGEX = /^[0-9]+$/;
@@ -533,7 +534,21 @@ async function incrementRuleTriggeredCount(
 async function executeQueueJob(
   admin: SupabaseClient,
   job: QueueRow,
-): Promise<'sent' | 'partial' | 'failed' | 'retried'> {
+): Promise<'sent' | 'partial' | 'failed' | 'retried' | 'skipped'> {
+  const quota = await checkUserAutoReplyQuota(admin, job.owner_id);
+  if (!quota.allowed) {
+    await admin
+      .from('comment_reply_queue')
+      .update({
+        status: 'skipped',
+        error_message: sanitizeErrorMessage(
+          quota.message || 'បានប្រើអស់កម្រិតសារស្វ័យប្រវត្តិប្រចាំខែហើយ។',
+        ),
+      })
+      .eq('id', job.id);
+    return 'skipped';
+  }
+
   const { data: tokenData, error: tokenErr } = await admin
     .from('page_tokens')
     .select('fb_page_id, owner_id, page_id, page_name, encrypted_token, token_iv, token_tag')
@@ -612,6 +627,7 @@ async function executeQueueJob(
       })
       .eq('id', job.id);
     await incrementRuleTriggeredCount(admin, job.rule_id);
+    await recordAutoReplyUsage(admin, job.owner_id, 'comment');
     return 'sent';
   }
 
@@ -647,6 +663,7 @@ async function executeQueueJob(
     .eq('id', job.id);
   if (anyDone) {
     await incrementRuleTriggeredCount(admin, job.rule_id);
+    await recordAutoReplyUsage(admin, job.owner_id, 'comment');
   }
   return finalStatus;
 }
@@ -797,7 +814,7 @@ export async function processDueCommentQueueJobs(options?: {
       partial += 1;
     } else if (result === 'retried') {
       retried += 1;
-    } else {
+    } else if (result === 'failed') {
       failed += 1;
     }
 

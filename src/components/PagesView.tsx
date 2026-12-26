@@ -22,9 +22,12 @@ import { APP_CONTACT_EMAIL, APP_CREATOR, APP_NAME } from '../lib/appVersion';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
 import {
   FREE_TRIAL_DAYS,
+  PLAN_PRESETS,
   formatLicenseDate,
+  getCurrentMonthKey,
   type DeveloperContactConfig,
   type LicenseEvaluation,
+  type MonthlyUsage,
   type UserLicense,
 } from '../lib/licenseService';
 import type {
@@ -59,6 +62,7 @@ interface PagesViewProps {
   isMasterDeveloper: boolean;
   license: UserLicense | null;
   licenseEvaluation: LicenseEvaluation;
+  monthlyUsage?: MonthlyUsage | null;
   developerConfig: DeveloperContactConfig | null;
   onOpenDeveloperKey: () => void;
   onEditPage: (page: FacebookPage) => void;
@@ -93,6 +97,7 @@ export function PagesView({
   isMasterDeveloper,
   license,
   licenseEvaluation,
+  monthlyUsage = null,
   developerConfig,
   onOpenDeveloperKey,
   onEditPage,
@@ -328,6 +333,64 @@ export function PagesView({
             )}
           </div>
         </div>
+
+        {(() => {
+          const planMeta = license
+            ? PLAN_PRESETS[license.planTier] ?? PLAN_PRESETS.trial
+            : PLAN_PRESETS.trial;
+          const maxPages = isMasterDeveloper ? 500 : (license?.maxPages ?? planMeta.maxPages);
+          const msgLimit = isMasterDeveloper
+            ? 0
+            : (license?.monthlyMessageLimit ?? planMeta.monthlyMessageLimit);
+          const usedReplies = monthlyUsage?.totalRepliesSent ?? 0;
+          const pct = msgLimit > 0 ? Math.min(100, Math.round((usedReplies / msgLimit) * 100)) : 0;
+          const monthKey = getCurrentMonthKey();
+          return (
+            <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <div className="text-[11px] text-slate-500">កញ្ចប់សមាជិកបច្ចុប្បន្ន</div>
+                <div className="mt-1">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                      isMasterDeveloper ? PLAN_PRESETS.developer.badgeClass : planMeta.badgeClass
+                    }`}
+                  >
+                    {isMasterDeveloper ? 'Master Developer' : planMeta.label}
+                  </span>
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">កម្រិត Page ដែលបានភ្ជាប់</div>
+                <div className="mt-0.5 text-sm font-bold text-slate-900 font-mono tabular-nums">
+                  {pages.length} / {isMasterDeveloper ? '∞' : maxPages}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">
+                  សារ Auto Reply ខែ {monthKey}
+                </div>
+                <div
+                  className={`mt-0.5 text-sm font-bold font-mono tabular-nums ${
+                    pct >= 100 ? 'text-rose-600' : pct >= 80 ? 'text-amber-700' : 'text-slate-900'
+                  }`}
+                >
+                  {usedReplies.toLocaleString()} /{' '}
+                  {msgLimit === 0 ? '∞' : msgLimit.toLocaleString()}
+                </div>
+                {msgLimit > 0 && (
+                  <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        pct >= 100 ? 'bg-rose-500' : pct >= 80 ? 'bg-amber-500' : 'bg-blue-500'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">

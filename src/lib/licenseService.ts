@@ -14,7 +14,75 @@ const DEVELOPER_CONFIG_ID = 'developer';
 
 export type LicenseStatus = 'active' | 'disabled';
 export type LicensePlan = 'trial' | 'paid' | 'developer';
+export type PlanTier = 'trial' | 'starter' | 'pro' | 'business' | 'developer';
 export type Unsubscribe = () => void;
+
+export interface PlanPreset {
+  id: PlanTier;
+  label: string;
+  shortLabel: string;
+  maxPages: number;
+  monthlyMessageLimit: number; // 0 = unlimited
+  badgeClass: string;
+}
+
+export const PLAN_PRESETS: Record<PlanTier, PlanPreset> = {
+  trial: {
+    id: 'trial',
+    label: 'សាកល្បង Free',
+    shortLabel: 'Trial',
+    maxPages: 3,
+    monthlyMessageLimit: 500,
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+  },
+  starter: {
+    id: 'starter',
+    label: 'Starter',
+    shortLabel: 'Starter',
+    maxPages: 3,
+    monthlyMessageLimit: 2000,
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+  },
+  pro: {
+    id: 'pro',
+    label: 'Pro',
+    shortLabel: 'Pro',
+    maxPages: 10,
+    monthlyMessageLimit: 10000,
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  business: {
+    id: 'business',
+    label: 'Business',
+    shortLabel: 'Business',
+    maxPages: 30,
+    monthlyMessageLimit: 50000,
+    badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
+  },
+  developer: {
+    id: 'developer',
+    label: 'Master Developer',
+    shortLabel: 'Unlimited',
+    maxPages: 500,
+    monthlyMessageLimit: 0,
+    badgeClass: 'bg-amber-100 text-amber-800 border-amber-200',
+  },
+};
+
+export interface MonthlyUsage {
+  ownerId: string;
+  monthKey: string;
+  commentRepliesSent: number;
+  inboxRepliesSent: number;
+  totalRepliesSent: number;
+  updatedAt: string | null;
+}
+
+export function getCurrentMonthKey(now: Date = new Date()): string {
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
 
 export interface UserLicense {
   userId: string;
@@ -23,6 +91,9 @@ export interface UserLicense {
   photoURL: string;
   status: LicenseStatus;
   plan: LicensePlan;
+  planTier: PlanTier;
+  maxPages: number;
+  monthlyMessageLimit: number;
   trialStartedAtMs: number;
   expiresAtMs: number;
   note: string;
@@ -135,6 +206,35 @@ function mapLicenseRow(d: Record<string, unknown>): UserLicense {
   const plan: LicensePlan =
     planRaw === 'developer' ? 'developer' : planRaw === 'paid' ? 'paid' : 'trial';
 
+  const rawTier = d['plan_tier'];
+  const fallbackTier: PlanTier =
+    plan === 'developer' ? 'developer' : plan === 'paid' ? 'pro' : 'trial';
+  const planTier: PlanTier =
+    rawTier === 'starter' ||
+    rawTier === 'pro' ||
+    rawTier === 'business' ||
+    rawTier === 'developer' ||
+    rawTier === 'trial'
+      ? rawTier
+      : fallbackTier;
+
+  const preset = PLAN_PRESETS[planTier];
+  const rawMaxPages = Number(d['max_pages']);
+  const maxPages =
+    Number.isFinite(rawMaxPages) && rawMaxPages >= 1
+      ? Math.min(500, Math.round(rawMaxPages))
+      : preset.maxPages;
+
+  const rawMonthlyLimit = d['monthly_message_limit'];
+  const parsedLimit = Number(rawMonthlyLimit);
+  const monthlyMessageLimit =
+    rawMonthlyLimit !== undefined &&
+    rawMonthlyLimit !== null &&
+    Number.isFinite(parsedLimit) &&
+    parsedLimit >= 0
+      ? Math.min(10_000_000, Math.round(parsedLimit))
+      : preset.monthlyMessageLimit;
+
   return {
     userId: String(d['user_id'] ?? d['userId'] ?? ''),
     email: String(d['email'] ?? '').toLowerCase(),
@@ -142,6 +242,9 @@ function mapLicenseRow(d: Record<string, unknown>): UserLicense {
     photoURL: String(d['photo_url'] ?? d['photoURL'] ?? ''),
     status,
     plan,
+    planTier,
+    maxPages,
+    monthlyMessageLimit,
     trialStartedAtMs: Number(d['trial_started_at_ms'] ?? d['trialStartedAtMs'] ?? Date.now()),
     expiresAtMs: Number(d['expires_at_ms'] ?? d['expiresAtMs'] ?? Date.now()),
     note: String(d['note'] ?? ''),
@@ -421,6 +524,9 @@ export async function updateUserLicenseByDeveloper(
   patch: {
     status?: LicenseStatus;
     plan?: LicensePlan;
+    planTier?: PlanTier;
+    maxPages?: number;
+    monthlyMessageLimit?: number;
     expiresAtMs?: number;
     note?: string;
   },
@@ -429,6 +535,16 @@ export async function updateUserLicenseByDeveloper(
   const updatePayload: Record<string, unknown> = {};
   if (patch.status !== undefined) updatePayload['status'] = patch.status;
   if (patch.plan !== undefined) updatePayload['plan'] = patch.plan;
+  if (patch.planTier !== undefined) updatePayload['plan_tier'] = patch.planTier;
+  if (patch.maxPages !== undefined) {
+    updatePayload['max_pages'] = Math.max(1, Math.min(500, Math.round(patch.maxPages)));
+  }
+  if (patch.monthlyMessageLimit !== undefined) {
+    updatePayload['monthly_message_limit'] = Math.max(
+      0,
+      Math.min(10_000_000, Math.round(patch.monthlyMessageLimit)),
+    );
+  }
   if (patch.expiresAtMs !== undefined) {
     updatePayload['expires_at_ms'] = Math.min(
       DEVELOPER_MAX_EXPIRES_MS,
@@ -445,6 +561,126 @@ export async function updateUserLicenseByDeveloper(
   if (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${USER_LICENSES_TABLE}/${targetUserId}`);
   }
+}
+
+const USAGE_MONTHLY_TABLE = 'usage_monthly';
+
+function mapUsageRow(row: Record<string, unknown>): MonthlyUsage {
+  const commentRepliesSent = Math.max(0, Number(row['comment_replies_sent'] ?? 0));
+  const inboxRepliesSent = Math.max(0, Number(row['inbox_replies_sent'] ?? 0));
+  return {
+    ownerId: String(row['owner_id'] ?? ''),
+    monthKey: String(row['month_key'] ?? getCurrentMonthKey()),
+    commentRepliesSent,
+    inboxRepliesSent,
+    totalRepliesSent:
+      typeof row['total_replies_sent'] === 'number'
+        ? Math.max(0, row['total_replies_sent'])
+        : commentRepliesSent + inboxRepliesSent,
+    updatedAt: row['updated_at'] ? String(row['updated_at']) : null,
+  };
+}
+
+export function subscribeMyMonthlyUsage(
+  uid: string,
+  onData: (usage: MonthlyUsage | null) => void,
+): Unsubscribe {
+  if (!supabase) {
+    onData(null);
+    return () => {};
+  }
+  const client = supabase;
+  const monthKey = getCurrentMonthKey();
+  let active = true;
+
+  const fetchMine = async () => {
+    const { data, error } = await client
+      .from(USAGE_MONTHLY_TABLE)
+      .select('*')
+      .eq('owner_id', uid)
+      .eq('month_key', monthKey)
+      .maybeSingle();
+    if (!active || error) {
+      if (active && error) onData(null);
+      return;
+    }
+    onData(data ? mapUsageRow(data as Record<string, unknown>) : null);
+  };
+
+  void fetchMine();
+
+  const channel = client
+    .channel(`usage_monthly_me_${uid}_${monthKey}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: USAGE_MONTHLY_TABLE,
+        filter: `owner_id=eq.${uid}`,
+      },
+      () => {
+        void fetchMine();
+      },
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void client.removeChannel(channel);
+  };
+}
+
+export function subscribeAllMonthlyUsage(
+  onData: (usageByOwner: Record<string, MonthlyUsage>) => void,
+): Unsubscribe {
+  if (!supabase) {
+    onData({});
+    return () => {};
+  }
+  const client = supabase;
+  const monthKey = getCurrentMonthKey();
+  let active = true;
+
+  const fetchAll = async () => {
+    const { data, error } = await client
+      .from(USAGE_MONTHLY_TABLE)
+      .select('*')
+      .eq('month_key', monthKey)
+      .limit(1000);
+    if (!active || error) {
+      if (active && error) onData({});
+      return;
+    }
+    const map: Record<string, MonthlyUsage> = {};
+    for (const raw of (data || []) as Array<Record<string, unknown>>) {
+      const mapped = mapUsageRow(raw);
+      if (mapped.ownerId) map[mapped.ownerId] = mapped;
+    }
+    onData(map);
+  };
+
+  void fetchAll();
+
+  const channel = client
+    .channel(`usage_monthly_all_${monthKey}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: USAGE_MONTHLY_TABLE,
+      },
+      () => {
+        void fetchAll();
+      },
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void client.removeChannel(channel);
+  };
 }
 
 export function subscribeDeveloperConfig(

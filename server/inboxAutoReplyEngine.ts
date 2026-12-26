@@ -6,6 +6,7 @@ import {
 } from './facebookGraph.ts';
 import { decryptToken } from './autoCommentEngine.ts';
 import type { WebhookInboxMessageEvent } from './realtimeHub.ts';
+import { checkUserAutoReplyQuota, recordAutoReplyUsage } from './quotaService.ts';
 import { getSupabaseAdmin } from './supabaseAdmin.ts';
 
 const NUMERIC_ID_REGEX = /^[0-9]+$/;
@@ -423,7 +424,21 @@ async function incrementRuleTriggeredCount(
 async function executeInboxJob(
   admin: SupabaseClient,
   job: InboxQueueRow,
-): Promise<'sent' | 'partial' | 'failed' | 'retried'> {
+): Promise<'sent' | 'partial' | 'failed' | 'retried' | 'skipped'> {
+  const quota = await checkUserAutoReplyQuota(admin, job.owner_id);
+  if (!quota.allowed) {
+    await admin
+      .from('inbox_reply_queue')
+      .update({
+        status: 'skipped',
+        error_message: sanitizeErrorMessage(
+          quota.message || 'បានប្រើអស់កម្រិតសារស្វ័យប្រវត្តិប្រចាំខែហើយ។',
+        ),
+      })
+      .eq('id', job.id);
+    return 'skipped';
+  }
+
   const { data: tokenData, error: tokenErr } = await admin
     .from('page_tokens')
     .select('fb_page_id, owner_id, page_id, page_name, encrypted_token, token_iv, token_tag')
@@ -542,6 +557,7 @@ async function executeInboxJob(
       })
       .eq('id', job.id);
     await incrementRuleTriggeredCount(admin, job.rule_id);
+    await recordAutoReplyUsage(admin, job.owner_id, 'inbox');
     return 'sent';
   }
 
@@ -555,6 +571,7 @@ async function executeInboxJob(
       })
       .eq('id', job.id);
     await incrementRuleTriggeredCount(admin, job.rule_id);
+    await recordAutoReplyUsage(admin, job.owner_id, 'inbox');
     return 'partial';
   }
 
@@ -682,7 +699,7 @@ export async function processDueInboxReplyQueueJobs(options?: {
     if (outcome === 'sent') sent += 1;
     else if (outcome === 'partial') partial += 1;
     else if (outcome === 'retried') retried += 1;
-    else failed += 1;
+    else if (outcome === 'failed') failed += 1;
 
     if (outcome !== 'sent') {
       const { data: refreshed } = await admin

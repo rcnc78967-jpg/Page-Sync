@@ -13,12 +13,16 @@ import {
   DAY_MS,
   FREE_TRIAL_DAYS,
   MASTER_DEVELOPER_EMAIL,
+  PLAN_PRESETS,
   evaluateLicenseAccess,
   formatLicenseDate,
   formatLicenseDateInputValue,
+  getCurrentMonthKey,
   saveDeveloperConfig,
   updateUserLicenseByDeveloper,
   type DeveloperContactConfig,
+  type MonthlyUsage,
+  type PlanTier,
   type UserLicense,
 } from '../lib/licenseService';
 
@@ -28,7 +32,10 @@ interface DeveloperKeyViewProps {
   loading: boolean;
   error: Error | null;
   developerConfig: DeveloperContactConfig | null;
+  usageByOwner?: Record<string, MonthlyUsage>;
 }
+
+const ASSIGNABLE_TIERS: PlanTier[] = ['trial', 'starter', 'pro', 'business'];
 
 type StatusFilter = 'all' | 'active' | 'trial' | 'expired' | 'disabled';
 
@@ -46,15 +53,20 @@ export function DeveloperKeyView({
   loading,
   error,
   developerConfig,
+  usageByOwner = {},
 }: DeveloperKeyViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [customDates, setCustomDates] = useState<Record<string, string>>({});
   const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
+  const [draftQuotas, setDraftQuotas] = useState<
+    Record<string, { planTier: PlanTier; maxPages: number; monthlyMessageLimit: number }>
+  >({});
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
+  const currentMonthKey = getCurrentMonthKey();
 
   // Telegram config form state
   const [telegramDraft, setTelegramDraft] = useState<string | null>(null);
@@ -207,6 +219,54 @@ export function DeveloperKeyView({
       showToast('ok', `បានរក្សាទុកកំណត់ចំណាំសម្រាប់ ${lic.email}។`);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'មិនអាចរក្សាទុកកំណត់ចំណាំបានទេ។');
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const getQuotaDraft = (lic: UserLicense) =>
+    draftQuotas[lic.userId] ?? {
+      planTier: lic.planTier,
+      maxPages: lic.maxPages,
+      monthlyMessageLimit: lic.monthlyMessageLimit,
+    };
+
+  const handleSelectTierPreset = (lic: UserLicense, tier: PlanTier) => {
+    const preset = PLAN_PRESETS[tier];
+    setDraftQuotas((prev) => ({
+      ...prev,
+      [lic.userId]: {
+        planTier: tier,
+        maxPages: preset.maxPages,
+        monthlyMessageLimit: preset.monthlyMessageLimit,
+      },
+    }));
+  };
+
+  const handleSavePlanQuota = async (lic: UserLicense) => {
+    const q = getQuotaDraft(lic);
+    const nextPlan = q.planTier === 'trial' ? 'trial' : 'paid';
+    setBusyUserId(lic.userId);
+    try {
+      await updateUserLicenseByDeveloper(lic.userId, {
+        plan: nextPlan,
+        planTier: q.planTier,
+        maxPages: q.maxPages,
+        monthlyMessageLimit: q.monthlyMessageLimit,
+      });
+      const limitLabel =
+        q.monthlyMessageLimit === 0 ? 'គ្មានដែនកំណត់' : `${q.monthlyMessageLimit.toLocaleString()} សារ/ខែ`;
+      showToast(
+        'ok',
+        `បានអាប់ដេតកញ្ចប់ ${PLAN_PRESETS[q.planTier].label} (${q.maxPages} Pages · ${limitLabel}) ឱ្យ ${lic.email}។`,
+      );
+    } catch (err) {
+      showToast(
+        'err',
+        err instanceof Error
+          ? err.message
+          : 'មិនអាចរក្សាទុកកញ្ចប់បានទេ — សូមពិនិត្យថាអ្នកបាន Run updated supabase/schema.sql។',
+      );
     } finally {
       setBusyUserId(null);
     }
@@ -448,6 +508,14 @@ export function DeveloperKeyView({
               const isBusy = busyUserId === lic.userId;
               const dateVal = customDates[lic.userId] ?? formatLicenseDateInputValue(lic.expiresAtMs);
               const noteVal = draftNotes[lic.userId] ?? lic.note;
+              const quotaDraft = getQuotaDraft(lic);
+              const presetMeta = PLAN_PRESETS[lic.planTier] ?? PLAN_PRESETS.trial;
+              const userUsage = usageByOwner[lic.userId];
+              const usedReplies = userUsage?.totalRepliesSent ?? 0;
+              const usagePct =
+                lic.monthlyMessageLimit > 0
+                  ? Math.min(100, Math.round((usedReplies / lic.monthlyMessageLimit) * 100))
+                  : 0;
 
               const badge = isDev
                 ? { text: 'Master Developer', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
@@ -491,6 +559,13 @@ export function DeveloperKeyView({
                           >
                             {badge.text}
                           </span>
+                          {!isDev && (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${presetMeta.badgeClass}`}
+                            >
+                              {presetMeta.shortLabel}
+                            </span>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 mt-0.5">
                           <span className="text-xs font-mono font-medium text-blue-700 break-all select-all">
@@ -514,12 +589,53 @@ export function DeveloperKeyView({
                               {isDev ? 'គ្មានថ្ងៃផុតកំណត់' : formatLicenseDate(lic.expiresAtMs)}
                             </strong>
                           </span>
+                          {!isDev && (
+                            <span>
+                              កម្រិត Page:{' '}
+                              <strong className="font-mono text-slate-700 tabular-nums">
+                                {lic.maxPages}
+                              </strong>
+                            </span>
+                          )}
+                          {!isDev && (
+                            <span>
+                              សារខែនេះ ({currentMonthKey}):{' '}
+                              <strong
+                                className={`font-mono tabular-nums ${
+                                  usagePct >= 100
+                                    ? 'text-rose-600'
+                                    : usagePct >= 80
+                                      ? 'text-amber-700'
+                                      : 'text-slate-700'
+                                }`}
+                              >
+                                {usedReplies.toLocaleString()} /{' '}
+                                {lic.monthlyMessageLimit === 0
+                                  ? '∞'
+                                  : lic.monthlyMessageLimit.toLocaleString()}
+                              </strong>
+                            </span>
+                          )}
                           {lic.note && !isExpanded && (
                             <span className="text-slate-600 italic truncate max-w-[260px]">
                               · {lic.note}
                             </span>
                           )}
                         </div>
+                        {!isDev && lic.monthlyMessageLimit > 0 && (
+                          <div className="mt-1.5 w-full max-w-[240px] h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                usagePct >= 100
+                                  ? 'bg-rose-500'
+                                  : usagePct >= 80
+                                    ? 'bg-amber-500'
+                                    : 'bg-blue-500'
+                              }`}
+                              style={{ width: `${usagePct}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -563,7 +679,107 @@ export function DeveloperKeyView({
                   </div>
 
                   {!isDev && isExpanded && (
-                    <div className="mt-4 pt-4 border-t border-slate-200/80 bg-slate-50/70 rounded-xl p-4 space-y-3">
+                    <div className="mt-4 pt-4 border-t border-slate-200/80 bg-slate-50/70 rounded-xl p-4 space-y-4">
+                      {/* Plan Tier & Quotas */}
+                      <div className="space-y-2.5 pb-3 border-b border-slate-200/70">
+                        <div className="text-[11px] font-semibold text-slate-700">
+                          ផែនការសមាជិក & កម្រិត Page / សារប្រចាំខែ
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {ASSIGNABLE_TIERS.map((tier) => {
+                            const meta = PLAN_PRESETS[tier];
+                            const active = quotaDraft.planTier === tier;
+                            return (
+                              <button
+                                key={tier}
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleSelectTierPreset(lic, tier)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-60 ${
+                                  active
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {meta.shortLabel} ({meta.maxPages}p ·{' '}
+                                {meta.monthlyMessageLimit === 0
+                                  ? '∞'
+                                  : meta.monthlyMessageLimit.toLocaleString()}
+                                )
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              ចំនួន Page អតិបរមា (1–500)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={500}
+                              value={quotaDraft.maxPages}
+                              onChange={(e) =>
+                                setDraftQuotas((prev) => ({
+                                  ...prev,
+                                  [lic.userId]: {
+                                    ...quotaDraft,
+                                    maxPages: Math.max(1, Math.min(500, Number(e.target.value) || 1)),
+                                  },
+                                }))
+                              }
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 tabular-nums"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="block text-[11px] font-medium text-slate-600">
+                              កម្រិតសារ Auto/ខែ (0 = គ្មានដែនកំណត់)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={10000000}
+                              step={100}
+                              value={quotaDraft.monthlyMessageLimit}
+                              onChange={(e) =>
+                                setDraftQuotas((prev) => ({
+                                  ...prev,
+                                  [lic.userId]: {
+                                    ...quotaDraft,
+                                    monthlyMessageLimit: Math.max(
+                                      0,
+                                      Math.min(10000000, Number(e.target.value) || 0),
+                                    ),
+                                  },
+                                }))
+                              }
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 tabular-nums"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleSavePlanQuota(lic)}
+                            className="btn-animated px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-60 cursor-pointer"
+                          >
+                            រក្សាទុកកញ្ចប់ & កម្រិត
+                          </button>
+                        </div>
+                        {userUsage && (
+                          <div className="text-[11px] text-slate-500">
+                            ប្រើប្រាស់ខែ {currentMonthKey}: Auto Comment{' '}
+                            <strong className="text-slate-700 tabular-nums">
+                              {userUsage.commentRepliesSent.toLocaleString()}
+                            </strong>{' '}
+                            · Auto Inbox{' '}
+                            <strong className="text-slate-700 tabular-nums">
+                              {userUsage.inboxRepliesSent.toLocaleString()}
+                            </strong>
+                          </div>
+                        )}
+                      </div>
+
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-semibold text-slate-600">
                           បន្តសុពលភាពរហ័សសម្រាប់ <span className="font-mono text-blue-700">{lic.email}</span>

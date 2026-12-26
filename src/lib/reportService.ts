@@ -504,6 +504,13 @@ export async function createPage(uid: string, input: FacebookPageInput): Promise
   });
 
   if (error) {
+    if (error.message && error.message.includes('PAGE_LIMIT_REACHED:')) {
+      const match = error.message.match(/PAGE_LIMIT_REACHED:(\d+)\/(\d+)/);
+      const maxPages = match?.[2] ?? '';
+      throw new Error(
+        `អ្នកបានភ្ជាប់ Page ពេញកម្រិតកញ្ចប់របស់អ្នកហើយ${maxPages ? ` (${maxPages} Pages)` : ''}។ សូមទាក់ទង Developer តាម Telegram ដើម្បី Upgrade កញ្ចប់។`,
+      );
+    }
     handleFirestoreError(error, OperationType.CREATE, `${PAGES_TABLE}/${id}`);
   }
   return id;

@@ -53,10 +53,13 @@ import {
   ensureUserLicense,
   evaluateLicenseAccess,
   isMasterDeveloperUser,
+  subscribeAllMonthlyUsage,
   subscribeAllUserLicenses,
   subscribeDeveloperConfig,
   subscribeMyLicense,
+  subscribeMyMonthlyUsage,
   type DeveloperContactConfig,
+  type MonthlyUsage,
   type UserLicense,
 } from './lib/licenseService';
 import {
@@ -272,6 +275,8 @@ function WorkspaceShell() {
   const [allLicenses, setAllLicenses] = useState<UserLicense[]>([]);
   const [allLicensesLoading, setAllLicensesLoading] = useState(false);
   const [allLicensesError, setAllLicensesError] = useState<Error | null>(null);
+  const [myMonthlyUsage, setMyMonthlyUsage] = useState<MonthlyUsage | null>(null);
+  const [allUsageByOwner, setAllUsageByOwner] = useState<Record<string, MonthlyUsage>>({});
 
   const licenseEvaluation = evaluateLicenseAccess(myLicense, isMasterDeveloper, licenseNowMs);
   const hasWorkspaceAccess = isMasterDeveloper || (!licenseLoading && licenseEvaluation.allowed);
@@ -496,13 +501,27 @@ function WorkspaceShell() {
     };
   }, [authReady, user, uid]);
 
-  // Master Developer ONLY: live list of all user licenses
+  // Monthly usage (own) & Master Developer ONLY: live list of all user licenses + usage
   useEffect(() => {
-    if (!authReady || !uid || !isMasterDeveloper) {
+    if (!authReady || !uid) {
+      setMyMonthlyUsage(null);
       setAllLicenses([]);
+      setAllUsageByOwner({});
       setAllLicensesLoading(false);
       setAllLicensesError(null);
       return;
+    }
+
+    const unsubMyUsage = subscribeMyMonthlyUsage(uid, (u) => setMyMonthlyUsage(u));
+
+    if (!isMasterDeveloper) {
+      setAllLicenses([]);
+      setAllUsageByOwner({});
+      setAllLicensesLoading(false);
+      setAllLicensesError(null);
+      return () => {
+        unsubMyUsage();
+      };
     }
 
     setAllLicensesLoading(true);
@@ -517,7 +536,12 @@ function WorkspaceShell() {
         setAllLicensesLoading(false);
       },
     );
-    return unsubAll;
+    const unsubAllUsage = subscribeAllMonthlyUsage((map) => setAllUsageByOwner(map));
+    return () => {
+      unsubMyUsage();
+      unsubAll();
+      unsubAllUsage();
+    };
   }, [authReady, uid, isMasterDeveloper]);
 
   // Guard developer tab if signed-in user is not Master Developer
@@ -2643,6 +2667,7 @@ function WorkspaceShell() {
               isMasterDeveloper={isMasterDeveloper}
               license={myLicense}
               licenseEvaluation={licenseEvaluation}
+              monthlyUsage={myMonthlyUsage}
               developerConfig={developerConfig}
               onOpenDeveloperKey={() => setActiveTab('developer')}
               onEditPage={(page) => setPageModalState({ isOpen: true, editingPage: page })}
@@ -2684,6 +2709,7 @@ function WorkspaceShell() {
               loading={allLicensesLoading}
               error={allLicensesError}
               developerConfig={developerConfig}
+              usageByOwner={allUsageByOwner}
             />
           )}
         </main>
