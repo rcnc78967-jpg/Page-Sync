@@ -663,5 +663,121 @@ begin
   end loop;
 end $$;
 
+-- ----------------------------------------------------------------------------
+-- 9. Inbox Auto-Reply Chat Bot (Keyword Trigger 24/7 from Webhook messages)
+-- ----------------------------------------------------------------------------
+
+create table if not exists public.inbox_auto_reply_rules (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null default '' check (char_length(page_id) <= 128 and page_id ~ '^[a-zA-Z0-9_-]*$'),
+  fb_page_id text not null default '' check (char_length(fb_page_id) <= 64 and fb_page_id ~ '^[a-zA-Z0-9_-]*$'),
+  page_name text not null default '' check (char_length(page_name) <= 80),
+  name text not null check (char_length(name) between 1 and 100),
+  match_mode text not null default 'keywords' check (match_mode in ('keywords', 'exact', 'all')),
+  keywords text[] not null default '{}',
+  chat_bot_id text not null default '' check (char_length(chat_bot_id) <= 128 and chat_bot_id ~ '^[a-zA-Z0-9_-]*$'),
+  chat_bot_title text not null default '' check (char_length(chat_bot_title) <= 100),
+  reply_templates text[] not null default '{}',
+  cooldown_seconds integer not null default 300 check (cooldown_seconds between 0 and 86400),
+  delay_seconds integer not null default 0 check (delay_seconds between 0 and 300),
+  is_active boolean not null default true,
+  triggered_count integer not null default 0 check (triggered_count >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_inbox_auto_rules_owner on public.inbox_auto_reply_rules(owner_id);
+create index if not exists idx_inbox_auto_rules_fb_page on public.inbox_auto_reply_rules(fb_page_id) where is_active = true;
+
+drop trigger if exists trg_inbox_auto_reply_rules_updated_at on public.inbox_auto_reply_rules;
+create trigger trg_inbox_auto_reply_rules_updated_at before update on public.inbox_auto_reply_rules
+  for each row execute function public.set_updated_at();
+
+alter table public.inbox_auto_reply_rules enable row level security;
+
+drop policy if exists "inbox_auto_rules_select_own" on public.inbox_auto_reply_rules;
+create policy "inbox_auto_rules_select_own" on public.inbox_auto_reply_rules for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "inbox_auto_rules_insert_own" on public.inbox_auto_reply_rules;
+create policy "inbox_auto_rules_insert_own" on public.inbox_auto_reply_rules for insert
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "inbox_auto_rules_update_own" on public.inbox_auto_reply_rules;
+create policy "inbox_auto_rules_update_own" on public.inbox_auto_reply_rules for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "inbox_auto_rules_delete_own" on public.inbox_auto_reply_rules;
+create policy "inbox_auto_rules_delete_own" on public.inbox_auto_reply_rules for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+revoke all on table public.inbox_auto_reply_rules from anon;
+grant select, insert, update, delete on table public.inbox_auto_reply_rules to authenticated, service_role;
+
+create table if not exists public.inbox_reply_queue (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null default '' check (char_length(page_id) <= 128),
+  fb_page_id text not null check (fb_page_id ~ '^[0-9]{1,64}$'),
+  page_name text not null default '' check (char_length(page_name) <= 120),
+  rule_id text not null default '' check (char_length(rule_id) <= 128),
+  rule_name text not null default '' check (char_length(rule_name) <= 120),
+  message_id text not null check (char_length(message_id) between 1 and 200),
+  sender_psid text not null check (sender_psid ~ '^[0-9]{1,64}$'),
+  incoming_text text not null default '' check (char_length(incoming_text) <= 500),
+  chat_bot_id text not null default '' check (char_length(chat_bot_id) <= 128),
+  reply_text text not null default '' check (char_length(reply_text) <= 2000),
+  status text not null default 'pending' check (status in ('pending', 'processing', 'sent', 'partial', 'failed', 'skipped')),
+  error_message text not null default '' check (char_length(error_message) <= 500),
+  attempts integer not null default 0 check (attempts between 0 and 10),
+  max_attempts integer not null default 3 check (max_attempts between 1 and 10),
+  next_run_at timestamptz not null default now(),
+  sent_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (fb_page_id, message_id)
+);
+
+create index if not exists idx_inbox_queue_owner_created on public.inbox_reply_queue(owner_id, created_at desc);
+create index if not exists idx_inbox_queue_due on public.inbox_reply_queue(status, next_run_at) where status = 'pending';
+create index if not exists idx_inbox_queue_cooldown on public.inbox_reply_queue(fb_page_id, sender_psid, rule_id, created_at desc);
+
+drop trigger if exists trg_inbox_reply_queue_updated_at on public.inbox_reply_queue;
+create trigger trg_inbox_reply_queue_updated_at before update on public.inbox_reply_queue
+  for each row execute function public.set_updated_at();
+
+alter table public.inbox_reply_queue enable row level security;
+
+drop policy if exists "inbox_queue_select_own" on public.inbox_reply_queue;
+create policy "inbox_queue_select_own" on public.inbox_reply_queue for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "inbox_queue_delete_own" on public.inbox_reply_queue;
+create policy "inbox_queue_delete_own" on public.inbox_reply_queue for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+revoke all on table public.inbox_reply_queue from anon;
+revoke insert, update on table public.inbox_reply_queue from authenticated;
+grant select, delete on table public.inbox_reply_queue to authenticated;
+grant select, insert, update, delete on table public.inbox_reply_queue to service_role;
+
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array['inbox_auto_reply_rules', 'inbox_reply_queue']
+  loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', tbl);
+    exception
+      when duplicate_object then null;
+      when undefined_object then null;
+    end;
+  end loop;
+end $$;
+
+
 
 

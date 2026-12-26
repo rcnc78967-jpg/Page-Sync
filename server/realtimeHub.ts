@@ -450,3 +450,60 @@ export function processMetaFeedComments(payload: unknown): WebhookFeedCommentEve
   return comments;
 }
 
+export interface WebhookInboxMessageEvent {
+  fbPageId: string;
+  senderPsid: string;
+  messageId: string;
+  text: string;
+  isPostback: boolean;
+  occurredAt: string;
+}
+
+export function processMetaInboxMessages(payload: unknown): WebhookInboxMessageEvent[] {
+  const data = payload as MetaWebhookPayload | null;
+  if (!data || data.object !== 'page' || !Array.isArray(data.entry)) {
+    return [];
+  }
+
+  const messages: WebhookInboxMessageEvent[] = [];
+
+  for (const entry of data.entry) {
+    const fbPageId = (entry.id || '').trim();
+    if (!fbPageId || !/^[0-9]+$/.test(fbPageId)) continue;
+    if (!Array.isArray(entry.messaging)) continue;
+
+    for (const m of entry.messaging) {
+      // Strictly skip echo messages or messages sent by the Page itself (prevents infinite loops!)
+      if (m.message?.is_echo) continue;
+      const senderPsid = (m.sender?.id || '').trim();
+      if (!senderPsid || !/^[0-9]+$/.test(senderPsid) || senderPsid === fbPageId) continue;
+
+      const isPostback = Boolean(m.postback && !m.message);
+      const rawText = (m.message?.text || m.postback?.title || '').trim();
+      if (!rawText) continue;
+
+      const occurredAt = toIsoTimestamp(m.timestamp ?? entry.time);
+      const rawMid = (m.message?.mid || '').trim();
+      const messageId = rawMid
+        ? rawMid.slice(0, 190)
+        : `pb_${senderPsid}_${m.timestamp ?? entry.time ?? Date.now()}_${crypto
+            .createHash('sha256')
+            .update(rawText, 'utf8')
+            .digest('hex')
+            .slice(0, 8)}`.slice(0, 190);
+
+      messages.push({
+        fbPageId,
+        senderPsid,
+        messageId,
+        text: rawText.slice(0, 500),
+        isPostback,
+        occurredAt,
+      });
+    }
+  }
+
+  return messages;
+}
+
+

@@ -40,6 +40,7 @@ import {
   getWebhookVerifyToken,
   isWebhookActiveForPage,
   processMetaFeedComments,
+  processMetaInboxMessages,
   processMetaWebhookPayload,
   registerSseClient,
   sendSseEvent,
@@ -69,6 +70,11 @@ import {
   saveEncryptedPageTokens,
   scanAndProcessRecentComments,
 } from './autoCommentEngine.ts';
+import {
+  enqueueInboxAutoReplyJobs,
+  processDueInboxReplyQueueJobs,
+  retryInboxReplyJob,
+} from './inboxAutoReplyEngine.ts';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
 const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token';
@@ -642,6 +648,31 @@ export function createApiApp() {
         } else {
           console.warn(
             '[webhook] Skipping Auto Comment enqueue because FACEBOOK_APP_SECRET is not configured for signature verification.',
+          );
+        }
+      }
+
+      const inboxMessages = processMetaInboxMessages(req.body);
+      if (inboxMessages.length > 0 && isSupabaseAdminConfigured()) {
+        if (signatureVerified) {
+          const enqueuedInbox = await enqueueInboxAutoReplyJobs(inboxMessages);
+          if (enqueuedInbox.enqueuedCount > 0) {
+            const waitSec =
+              enqueuedInbox.minDelaySeconds !== null && enqueuedInbox.minDelaySeconds > 0
+                ? Math.min(enqueuedInbox.minDelaySeconds, 4)
+                : 0;
+            if (waitSec > 0) {
+              await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+            }
+            await processDueInboxReplyQueueJobs({
+              limit: 5,
+              ignoreSchedule:
+                enqueuedInbox.minDelaySeconds !== null && enqueuedInbox.minDelaySeconds <= 4,
+            });
+          }
+        } else {
+          console.warn(
+            '[webhook] Skipping Inbox Auto-Reply enqueue because FACEBOOK_APP_SECRET is not configured for signature verification.',
           );
         }
       }
@@ -1855,7 +1886,59 @@ export function createApiApp() {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
-    const result = await processDueCommentQueueJobs({ limit: 15 });
+    const [commentQueueResult, inboxQueueResult] = await Promise.all([
+      processDueCommentQueueJobs({ limit: 15 }),
+      processDueInboxReplyQueueJobs({ limit: 10 }),
+    ]);
+    res.json({
+      ...commentQueueResult,
+      inbox: inboxQueueResult,
+    });
+  });
+
+  // 12. Inbox Auto-Reply Chat Bot APIs (reuses existing encrypted page_tokens & cron)
+  app.post('/api/inbox-auto-reply/process-queue', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    const body = (req.body || {}) as { ignoreSchedule?: unknown };
+    const result = await processDueInboxReplyQueueJobs({
+      ownerId: supabaseUser.uid,
+      limit: 10,
+      ignoreSchedule: body.ignoreSchedule !== false,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/inbox-auto-reply/retry', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    const queueId =
+      typeof (req.body as { queueId?: unknown } | undefined)?.queueId === 'string'
+        ? ((req.body as { queueId: string }).queueId).trim()
+        : '';
+    if (!queueId) {
+      res.status(400).json({ error: 'Missing queueId' });
+      return;
+    }
+    const result = await retryInboxReplyJob(supabaseUser.uid, queueId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
     res.json(result);
   });
 

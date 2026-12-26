@@ -18,6 +18,7 @@ import {
   type Icon3DProps,
 } from './components/Icons3D';
 import { AutoCommentView } from './components/AutoCommentView';
+import { InboxAutoReplyView } from './components/InboxAutoReplyView';
 import { AutoDailyReportsView } from './components/AutoDailyReportsView';
 import { AutoResponderReportView } from './components/AutoResponderReportView';
 import { ChatBotsView } from './components/ChatBotsView';
@@ -141,6 +142,7 @@ type ActiveTab =
   | 'responder-report'
   | 'chatbots'
   | 'auto-comment'
+  | 'inbox-auto-reply'
   | 'reports'
   | 'interactions'
   | 'rate-limit'
@@ -230,6 +232,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => R
   { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប', icon: Clock3D },
   { id: 'chatbots', label: 'Chat Bot', icon: Bot3D },
   { id: 'auto-comment', label: 'Auto Comment', icon: Comment3D },
+  { id: 'inbox-auto-reply', label: 'Auto Inbox', icon: Zap3D },
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: Reports3D },
   { id: 'interactions', label: 'កំណត់ត្រាមិន Reply', icon: Users3D },
   { id: 'rate-limit', label: 'Rate Limit', icon: LivePulse3D },
@@ -2577,6 +2580,18 @@ function WorkspaceShell() {
               uid={uid}
               pages={pages}
               fbConnected={Boolean(fbStatus?.connected)}
+              onNavigateSettings={() => setActiveTab('pages')}
+            />
+          )}
+
+          {activeTab === 'inbox-auto-reply' && uid && (
+            <InboxAutoReplyView
+              uid={uid}
+              pages={pages}
+              chatBots={chatBots}
+              fbConnected={Boolean(fbStatus?.connected)}
+              onNavigateAutoComment={() => setActiveTab('auto-comment')}
+              onNavigateChatBots={() => setActiveTab('chatbots')}
               onNavigateSettings={() => setActiveTab('pages')}
             />
           )}

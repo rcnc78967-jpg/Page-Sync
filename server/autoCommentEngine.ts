@@ -107,7 +107,7 @@ function encryptToken(plaintext: string): {
   };
 }
 
-function decryptToken(encryptedToken: string, tokenIv: string, tokenTag: string): string {
+export function decryptToken(encryptedToken: string, tokenIv: string, tokenTag: string): string {
   const key = getTokenEncryptionKey();
   if (!key) {
     throw new Error('Server encryption key is not configured.');

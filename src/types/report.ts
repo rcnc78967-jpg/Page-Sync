@@ -306,3 +306,62 @@ export interface CommentReplyQueueItem {
   updatedAt: string;
 }
 
+export type InboxReplyMatchMode = 'keywords' | 'exact' | 'all';
+
+export interface InboxAutoReplyRule {
+  id: string;
+  ownerId: string;
+  pageId: string;
+  fbPageId: string;
+  pageName: string;
+  name: string;
+  matchMode: InboxReplyMatchMode;
+  keywords: string[];
+  chatBotId: string;
+  chatBotTitle: string;
+  replyTemplates: string[];
+  cooldownSeconds: number;
+  delaySeconds: number;
+  isActive: boolean;
+  triggeredCount: number;
+  createdAt: TimestampValue;
+  updatedAt: TimestampValue;
+}
+
+export interface InboxAutoReplyRuleInput {
+  pageId: string;
+  fbPageId: string;
+  pageName: string;
+  name: string;
+  matchMode: InboxReplyMatchMode;
+  keywords: string[];
+  chatBotId: string;
+  chatBotTitle: string;
+  replyTemplates: string[];
+  cooldownSeconds: number;
+  delaySeconds: number;
+  isActive: boolean;
+}
+
+export interface InboxReplyQueueItem {
+  id: string;
+  ownerId: string;
+  pageId: string;
+  fbPageId: string;
+  pageName: string;
+  ruleId: string;
+  ruleName: string;
+  messageId: string;
+  senderPsid: string;
+  incomingText: string;
+  chatBotId: string;
+  replyText: string;
+  status: CommentQueueStatus;
+  errorMessage: string;
+  attempts: number;
+  maxAttempts: number;
+  nextRunAt: string;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
