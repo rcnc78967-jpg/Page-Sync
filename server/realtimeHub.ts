@@ -354,8 +354,79 @@ export function processMetaWebhookPayload(
       }
     }
 
-    // Page feed comments have been completely removed — only Messenger Chat webhooks are processed.
+    // Page feed comments are parsed separately via processMetaFeedComments for the Auto Comment Queue Engine.
   }
 
   return emitted;
 }
+
+export interface WebhookFeedCommentEvent {
+  fbPageId: string;
+  commentId: string;
+  postId: string;
+  parentId: string;
+  commenterId: string;
+  commenterName: string;
+  message: string;
+  occurredAt: string;
+  permalinkUrl: string;
+}
+
+export function processMetaFeedComments(payload: unknown): WebhookFeedCommentEvent[] {
+  const data = payload as MetaWebhookPayload | null;
+  if (!data || data.object !== 'page' || !Array.isArray(data.entry)) {
+    return [];
+  }
+
+  const comments: WebhookFeedCommentEvent[] = [];
+
+  for (const entry of data.entry) {
+    const fbPageId = (entry.id || '').trim();
+    if (!fbPageId || !/^[0-9]+$/.test(fbPageId)) continue;
+    if (!Array.isArray(entry.changes)) continue;
+
+    for (const change of entry.changes) {
+      if (change?.field !== 'feed') continue;
+      const v = change.value;
+      if (!v || v.item !== 'comment' || v.verb !== 'add') continue;
+
+      const commentId = (v.comment_id || '').trim();
+      const commenterId = (v.from?.id || '').trim();
+      if (!commentId) continue;
+
+      // Never auto-reply to the Page's own comments (prevents infinite loops!)
+      if (commenterId && commenterId === fbPageId) continue;
+
+      const postId = (v.post_id || '').trim();
+      const parentId = (v.parent_id || '').trim();
+      const commenterName = (v.from?.name || '').trim().slice(0, 120) || 'អតិថិជន Facebook';
+      const message = (v.message || '').trim().slice(0, 500);
+      const occurredAt = toIsoTimestamp(v.created_time ?? entry.time);
+      const permalinkUrl = (v.post?.permalink_url || '').trim().slice(0, 300);
+
+      // Mark webhook activity so the page stays recognized as live webhook-connected
+      const existingAct = webhookActivityByPage.get(fbPageId);
+      webhookActivityByPage.set(fbPageId, {
+        fbPageId,
+        lastEventAtMs: Date.now(),
+        lastEventType: 'comment',
+        eventCount: (existingAct?.eventCount ?? 0) + 1,
+      });
+
+      comments.push({
+        fbPageId,
+        commentId,
+        postId,
+        parentId,
+        commenterId,
+        commenterName,
+        message,
+        occurredAt,
+        permalinkUrl,
+      });
+    }
+  }
+
+  return comments;
+}
+

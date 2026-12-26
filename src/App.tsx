@@ -5,6 +5,7 @@ import {
   Chat3D,
   Clock3D,
   Close3D,
+  Comment3D,
   Dashboard3D,
   Key3D,
   LivePulse3D,
@@ -16,6 +17,7 @@ import {
   Zap3D,
   type Icon3DProps,
 } from './components/Icons3D';
+import { AutoCommentView } from './components/AutoCommentView';
 import { AutoDailyReportsView } from './components/AutoDailyReportsView';
 import { AutoResponderReportView } from './components/AutoResponderReportView';
 import { ChatBotsView } from './components/ChatBotsView';
@@ -138,6 +140,7 @@ type ActiveTab =
   | 'auto-reports'
   | 'responder-report'
   | 'chatbots'
+  | 'auto-comment'
   | 'reports'
   | 'interactions'
   | 'rate-limit'
@@ -226,6 +229,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => R
   { id: 'auto-reports', label: 'របាយការណ៍ថ្ងៃថ្មី', icon: Zap3D },
   { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប', icon: Clock3D },
   { id: 'chatbots', label: 'Chat Bot', icon: Bot3D },
+  { id: 'auto-comment', label: 'Auto Comment', icon: Comment3D },
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: Reports3D },
   { id: 'interactions', label: 'កំណត់ត្រាមិន Reply', icon: Users3D },
   { id: 'rate-limit', label: 'Rate Limit', icon: LivePulse3D },
@@ -2565,6 +2569,15 @@ function WorkspaceShell() {
                 await toggleChatBotActive(bot.id, !bot.isActive);
               }}
               onRequestDeleteBot={(bot) => setDeleteTarget({ kind: 'chat-bot', bot })}
+            />
+          )}
+
+          {activeTab === 'auto-comment' && uid && (
+            <AutoCommentView
+              uid={uid}
+              pages={pages}
+              fbConnected={Boolean(fbStatus?.connected)}
+              onNavigateSettings={() => setActiveTab('pages')}
             />
           )}
 

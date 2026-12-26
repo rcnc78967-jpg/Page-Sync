@@ -230,3 +230,79 @@ export interface ActiveSyncProgress {
   pageName: string;
   days: number;
 }
+
+export type AutoCommentMatchMode = 'all' | 'keywords';
+export type CommentQueueStatus =
+  | 'pending'
+  | 'processing'
+  | 'sent'
+  | 'partial'
+  | 'failed'
+  | 'skipped';
+
+export interface AutoCommentRule {
+  id: string;
+  ownerId: string;
+  pageId: string;
+  fbPageId: string;
+  pageName: string;
+  name: string;
+  postId: string;
+  matchMode: AutoCommentMatchMode;
+  keywords: string[];
+  publicReplyEnabled: boolean;
+  publicReplyTemplates: string[];
+  privateReplyEnabled: boolean;
+  privateReplyTemplates: string[];
+  delaySeconds: number;
+  isActive: boolean;
+  triggeredCount: number;
+  createdAt: TimestampValue;
+  updatedAt: TimestampValue;
+}
+
+export interface AutoCommentRuleInput {
+  pageId: string;
+  fbPageId: string;
+  pageName: string;
+  name: string;
+  postId: string;
+  matchMode: AutoCommentMatchMode;
+  keywords: string[];
+  publicReplyEnabled: boolean;
+  publicReplyTemplates: string[];
+  privateReplyEnabled: boolean;
+  privateReplyTemplates: string[];
+  delaySeconds: number;
+  isActive: boolean;
+}
+
+export interface CommentReplyQueueItem {
+  id: string;
+  ownerId: string;
+  pageId: string;
+  fbPageId: string;
+  pageName: string;
+  ruleId: string;
+  ruleName: string;
+  commentId: string;
+  postId: string;
+  commenterId: string;
+  commenterName: string;
+  commentText: string;
+  publicReplyText: string;
+  privateReplyText: string;
+  publicEnabled: boolean;
+  privateEnabled: boolean;
+  publicSent: boolean;
+  privateSent: boolean;
+  status: CommentQueueStatus;
+  errorMessage: string;
+  attempts: number;
+  maxAttempts: number;
+  nextRunAt: string;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+

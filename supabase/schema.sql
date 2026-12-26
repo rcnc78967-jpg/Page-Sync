@@ -521,4 +521,147 @@ alter table public.data_deletion_requests enable row level security;
 revoke all on table public.data_deletion_requests from anon, authenticated;
 grant select, insert, update, delete on table public.data_deletion_requests to service_role;
 
+-- ----------------------------------------------------------------------------
+-- 8. Auto Comment → Private Reply (Inbox) & Anti-Spam Queue Engine
+-- ----------------------------------------------------------------------------
+
+-- Encrypted Facebook Page Access Tokens (SERVER-SIDE service_role ONLY)
+create table if not exists public.page_tokens (
+  fb_page_id text primary key check (fb_page_id ~ '^[0-9]{1,64}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null references public.pages(id) on delete cascade,
+  page_name text not null default '' check (char_length(page_name) <= 120),
+  encrypted_token text not null,
+  token_iv text not null,
+  token_tag text not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_page_tokens_owner_id on public.page_tokens(owner_id);
+
+alter table public.page_tokens enable row level security;
+revoke all on table public.page_tokens from anon, authenticated;
+grant select, insert, update, delete on table public.page_tokens to service_role;
+
+-- Auto Comment Rules (per-user RLS)
+create table if not exists public.auto_comment_rules (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null default '' check (char_length(page_id) <= 128 and page_id ~ '^[a-zA-Z0-9_-]*$'),
+  fb_page_id text not null default '' check (char_length(fb_page_id) <= 64 and fb_page_id ~ '^[a-zA-Z0-9_-]*$'),
+  page_name text not null default '' check (char_length(page_name) <= 80),
+  name text not null check (char_length(name) between 1 and 100),
+  post_id text not null default '' check (char_length(post_id) <= 128 and post_id ~ '^[a-zA-Z0-9_-]*$'),
+  match_mode text not null default 'all' check (match_mode in ('all', 'keywords')),
+  keywords text[] not null default '{}',
+  public_reply_enabled boolean not null default false,
+  public_reply_templates text[] not null default '{}',
+  private_reply_enabled boolean not null default true,
+  private_reply_templates text[] not null default '{}',
+  delay_seconds integer not null default 5 check (delay_seconds between 0 and 300),
+  is_active boolean not null default true,
+  triggered_count integer not null default 0 check (triggered_count >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_auto_comment_rules_owner on public.auto_comment_rules(owner_id);
+create index if not exists idx_auto_comment_rules_fb_page on public.auto_comment_rules(fb_page_id) where is_active = true;
+
+drop trigger if exists trg_auto_comment_rules_updated_at on public.auto_comment_rules;
+create trigger trg_auto_comment_rules_updated_at before update on public.auto_comment_rules
+  for each row execute function public.set_updated_at();
+
+alter table public.auto_comment_rules enable row level security;
+
+drop policy if exists "auto_comment_rules_select_own" on public.auto_comment_rules;
+create policy "auto_comment_rules_select_own" on public.auto_comment_rules for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "auto_comment_rules_insert_own" on public.auto_comment_rules;
+create policy "auto_comment_rules_insert_own" on public.auto_comment_rules for insert
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "auto_comment_rules_update_own" on public.auto_comment_rules;
+create policy "auto_comment_rules_update_own" on public.auto_comment_rules for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "auto_comment_rules_delete_own" on public.auto_comment_rules;
+create policy "auto_comment_rules_delete_own" on public.auto_comment_rules for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+revoke all on table public.auto_comment_rules from anon;
+grant select, insert, update, delete on table public.auto_comment_rules to authenticated, service_role;
+
+-- Comment Reply Queue (deduplicated per fb_page_id + comment_id)
+create table if not exists public.comment_reply_queue (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  page_id text not null default '' check (char_length(page_id) <= 128),
+  fb_page_id text not null check (fb_page_id ~ '^[0-9]{1,64}$'),
+  page_name text not null default '' check (char_length(page_name) <= 120),
+  rule_id text not null default '' check (char_length(rule_id) <= 128),
+  rule_name text not null default '' check (char_length(rule_name) <= 120),
+  comment_id text not null check (char_length(comment_id) between 1 and 128),
+  post_id text not null default '' check (char_length(post_id) <= 128),
+  commenter_id text not null default '' check (char_length(commenter_id) <= 64),
+  commenter_name text not null default '' check (char_length(commenter_name) <= 120),
+  comment_text text not null default '' check (char_length(comment_text) <= 500),
+  public_reply_text text not null default '' check (char_length(public_reply_text) <= 500),
+  private_reply_text text not null default '' check (char_length(private_reply_text) <= 1000),
+  public_enabled boolean not null default false,
+  private_enabled boolean not null default true,
+  public_sent boolean not null default false,
+  private_sent boolean not null default false,
+  status text not null default 'pending' check (status in ('pending', 'processing', 'sent', 'partial', 'failed', 'skipped')),
+  error_message text not null default '' check (char_length(error_message) <= 500),
+  attempts integer not null default 0 check (attempts between 0 and 10),
+  max_attempts integer not null default 3 check (max_attempts between 1 and 10),
+  next_run_at timestamptz not null default now(),
+  sent_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (fb_page_id, comment_id)
+);
+
+create index if not exists idx_comment_queue_owner_created on public.comment_reply_queue(owner_id, created_at desc);
+create index if not exists idx_comment_queue_due on public.comment_reply_queue(status, next_run_at) where status = 'pending';
+
+drop trigger if exists trg_comment_reply_queue_updated_at on public.comment_reply_queue;
+create trigger trg_comment_reply_queue_updated_at before update on public.comment_reply_queue
+  for each row execute function public.set_updated_at();
+
+alter table public.comment_reply_queue enable row level security;
+
+drop policy if exists "comment_queue_select_own" on public.comment_reply_queue;
+create policy "comment_queue_select_own" on public.comment_reply_queue for select
+  using (auth.uid() = owner_id);
+
+drop policy if exists "comment_queue_delete_own" on public.comment_reply_queue;
+create policy "comment_queue_delete_own" on public.comment_reply_queue for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+revoke all on table public.comment_reply_queue from anon;
+revoke insert, update on table public.comment_reply_queue from authenticated;
+grant select, delete on table public.comment_reply_queue to authenticated;
+grant select, insert, update, delete on table public.comment_reply_queue to service_role;
+
+-- Enable Supabase Realtime for Auto Comment rules & queue
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array['auto_comment_rules', 'comment_reply_queue']
+  loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', tbl);
+    exception
+      when duplicate_object then null;
+      when undefined_object then null;
+    end;
+  end loop;
+end $$;
+
+
 

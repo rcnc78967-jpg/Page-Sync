@@ -1891,30 +1891,117 @@ export async function sendInteractionReply(params: {
 export async function subscribePageToAppWebhook(
   fbPageId: string,
   pageAccessToken: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; feedSubscribed?: boolean; error?: string }> {
   if (!NUMERIC_ID_REGEX.test(fbPageId)) {
     return { ok: false, error: 'Invalid Facebook Page ID' };
   }
   const url = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/subscribed_apps`;
+  const tryFields = async (fields: string) => {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        subscribed_fields: fields,
+        access_token: pageAccessToken,
+      }).toString(),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = (await resp.json()) as {
+      success?: boolean;
+      error?: { message?: string; code?: number };
+    };
+    return { ok: resp.ok && !data.error && data.success !== false, data };
+  };
+
+  // First try subscribing both Messenger chat AND feed comments for Auto Comment Engine
+  const withFeed = await tryFields('messages,messaging_postbacks,message_echoes,feed');
+  if (withFeed.ok) {
+    return { ok: true, feedSubscribed: true };
+  }
+
+  // Fallback gracefully to Messenger-only if Page lacks feed/engagement permission
+  const chatOnly = await tryFields('messages,messaging_postbacks,message_echoes');
+  if (chatOnly.ok) {
+    return { ok: true, feedSubscribed: false };
+  }
+
+  const code = chatOnly.data.error?.code ?? withFeed.data.error?.code;
+  const msg =
+    chatOnly.data.error?.message ||
+    withFeed.data.error?.message ||
+    'មិនអាចភ្ជាប់ Webhook ទៅ Page បានទេ។';
+  return { ok: false, feedSubscribed: false, error: code ? `(#${code}) ${msg}` : msg };
+}
+
+export async function sendCommentPublicReply(params: {
+  commentId: string;
+  message: string;
+  pageAccessToken: string;
+}): Promise<{ ok: boolean; id?: string; error?: string; code?: number }> {
+  const cleanCommentId = params.commentId.trim();
+  const cleanMsg = params.message.trim().slice(0, 500);
+  if (!cleanCommentId || !cleanMsg) {
+    return { ok: false, error: 'Missing commentId or reply message' };
+  }
+  const url = `${GRAPH_BASE}/${encodeURIComponent(cleanCommentId)}/comments`;
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      subscribed_fields: 'messages,messaging_postbacks,message_echoes',
-      access_token: pageAccessToken,
+      message: cleanMsg,
+      access_token: params.pageAccessToken,
     }).toString(),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(10000),
   });
-  const data = (await resp.json()) as {
-    success?: boolean;
+  const data = (await resp.json().catch(() => ({}))) as {
+    id?: string;
     error?: { message?: string; code?: number };
   };
-  if (!resp.ok || data.error || data.success === false) {
-    const code = data.error?.code;
-    const msg = data.error?.message || 'មិនអាចភ្ជាប់ Webhook ទៅ Page បានទេ។';
-    return { ok: false, error: code ? `(#${code}) ${msg}` : msg };
+  if (!resp.ok || data.error) {
+    return {
+      ok: false,
+      code: data.error?.code,
+      error: data.error?.message || `HTTP ${resp.status} sending public comment reply`,
+    };
   }
-  return { ok: true };
+  return { ok: true, id: data.id };
+}
+
+export async function sendCommentPrivateReply(params: {
+  fbPageId: string;
+  commentId: string;
+  message: string;
+  pageAccessToken: string;
+}): Promise<{ ok: boolean; id?: string; error?: string; code?: number }> {
+  const cleanPageId = params.fbPageId.trim();
+  const cleanCommentId = params.commentId.trim();
+  const cleanMsg = params.message.trim().slice(0, 1000);
+  if (!NUMERIC_ID_REGEX.test(cleanPageId) || !cleanCommentId || !cleanMsg) {
+    return { ok: false, error: 'Missing fbPageId, commentId, or message' };
+  }
+  const url = `${GRAPH_BASE}/${encodeURIComponent(cleanPageId)}/messages`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      recipient: { comment_id: cleanCommentId },
+      message: { text: cleanMsg },
+      access_token: params.pageAccessToken,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    message_id?: string;
+    error?: { message?: string; code?: number };
+  };
+  if (!resp.ok || data.error) {
+    return {
+      ok: false,
+      code: data.error?.code,
+      error: data.error?.message || `HTTP ${resp.status} sending private reply`,
+    };
+  }
+  return { ok: true, id: data.message_id };
 }
 
 export async function sendMessengerSenderAction(params: {

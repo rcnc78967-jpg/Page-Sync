@@ -39,6 +39,7 @@ import {
   getWebhookSummaryForPages,
   getWebhookVerifyToken,
   isWebhookActiveForPage,
+  processMetaFeedComments,
   processMetaWebhookPayload,
   registerSseClient,
   sendSseEvent,
@@ -59,6 +60,13 @@ import {
   verifySupabaseAccessToken,
   webhookEventKey,
 } from './supabaseAdmin.ts';
+import {
+  enqueueAutoCommentJobs,
+  getOwnerTokenStatus,
+  processDueCommentQueueJobs,
+  retryFailedQueueJob,
+  saveEncryptedPageTokens,
+} from './autoCommentEngine.ts';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
 const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token';
@@ -357,7 +365,6 @@ export function createApiApp() {
       client_id: appId,
       redirect_uri: getRedirectUri('/auth/callback', req),
       response_type: 'code',
-      auth_type: 'rerequest',
       state,
     });
 
@@ -365,6 +372,7 @@ export function createApiApp() {
       params.set('config_id', configId);
       params.set('override_default_response_type', 'true');
     } else {
+      params.set('auth_type', 'rerequest');
       params.set('scope', scopeList.join(','));
     }
 
@@ -611,6 +619,20 @@ export function createApiApp() {
         }
       }
 
+      const feedComments = processMetaFeedComments(req.body);
+      if (feedComments.length > 0 && isSupabaseAdminConfigured()) {
+        if (signatureVerified) {
+          const enqueued = await enqueueAutoCommentJobs(feedComments);
+          if (enqueued.enqueuedCount > 0) {
+            await processDueCommentQueueJobs({ limit: 5 });
+          }
+        } else {
+          console.warn(
+            '[webhook] Skipping Auto Comment enqueue because FACEBOOK_APP_SECRET is not configured for signature verification.',
+          );
+        }
+      }
+
       const receivedAt = new Date().toISOString();
       for (const ev of emitted) {
         broadcastPageUpdateToSse(ev.fbPageId, {
@@ -663,6 +685,8 @@ export function createApiApp() {
       : Array.from(session.pages.keys());
 
     let subscribedCount = 0;
+    let feedSubscribedCount = 0;
+    const subscribedPages: Array<NonNullable<ReturnType<typeof session.pages.get>>> = [];
     const errors: Array<{ fbPageId: string; message: string }> = [];
 
     for (const fbPageId of requestedIds.slice(0, 50)) {
@@ -671,6 +695,10 @@ export function createApiApp() {
       const result = await subscribePageToAppWebhook(fbPageId, pageSecret.pageAccessToken);
       if (result.ok) {
         subscribedCount += 1;
+        if (result.feedSubscribed) {
+          feedSubscribedCount += 1;
+        }
+        subscribedPages.push(pageSecret);
       } else {
         errors.push({
           fbPageId,
@@ -679,8 +707,27 @@ export function createApiApp() {
       }
     }
 
+    // Best-effort save encrypted page tokens if Supabase Bearer token is supplied
+    let tokenSavedCount = 0;
+    if (subscribedPages.length > 0 && isSupabaseAdminConfigured()) {
+      const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+      if (supabaseUser && supabaseUser.emailVerified) {
+        try {
+          const saved = await saveEncryptedPageTokens(supabaseUser.uid, subscribedPages);
+          tokenSavedCount = saved.savedCount;
+        } catch (err) {
+          console.warn(
+            '[autoComment] Could not save encrypted page tokens on subscribe:',
+            err instanceof Error ? err.message : 'Unknown error',
+          );
+        }
+      }
+    }
+
     res.json({
       subscribedCount,
+      feedSubscribedCount,
+      tokenSavedCount,
       failedCount: errors.length,
       errors,
     });
@@ -1584,6 +1631,175 @@ export function createApiApp() {
       requestedAt: record.requestedAt,
       completedAt: record.completedAt,
     });
+  });
+
+  // 11. Auto Comment Engine APIs (encrypted page tokens + queue processing + optional cron)
+  app.get('/api/auto-comment/token-status', async (req, res) => {
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const status = await getOwnerTokenStatus(supabaseUser.uid);
+    res.json(status);
+  });
+
+  app.post('/api/auto-comment/sync-tokens', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (!session) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
+      return;
+    }
+    if (!isSupabaseAdminConfigured()) {
+      res.status(503).json({
+        error: 'មិនទាន់បានកំណត់ SUPABASE_SERVICE_ROLE_KEY នៅលើ Server ទេ។',
+      });
+      return;
+    }
+
+    if (session.pages.size === 0) {
+      try {
+        const freshPages = await fetchManagedPages(session.accessToken);
+        for (const p of freshPages) {
+          session.pages.set(p.id, p);
+        }
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'មិនអាចទាញបញ្ជី Page Facebook បានទេ។',
+        });
+        return;
+      }
+    }
+
+    const body = (req.body || {}) as { fbPageIds?: unknown };
+    const requestedIds = Array.isArray(body.fbPageIds)
+      ? body.fbPageIds.filter(
+          (id): id is string => typeof id === 'string' && NUMERIC_ID_REGEX.test(id),
+        )
+      : Array.from(session.pages.keys());
+
+    const targetPages = requestedIds
+      .slice(0, 50)
+      .map((id) => session.pages.get(id))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+    let subscribedCount = 0;
+    let feedSubscribedCount = 0;
+    const errors: Array<{ fbPageId: string; message: string }> = [];
+
+    for (const pageSecret of targetPages) {
+      const subRes = await subscribePageToAppWebhook(pageSecret.id, pageSecret.pageAccessToken);
+      if (subRes.ok) {
+        subscribedCount += 1;
+        if (subRes.feedSubscribed) feedSubscribedCount += 1;
+      } else {
+        errors.push({
+          fbPageId: pageSecret.id,
+          message: subRes.error || 'មិនអាចភ្ជាប់ Webhook ទៅ Page បានទេ។',
+        });
+      }
+    }
+
+    try {
+      const saved = await saveEncryptedPageTokens(supabaseUser.uid, targetPages);
+      res.json({
+        subscribedCount,
+        feedSubscribedCount,
+        savedCount: saved.savedCount,
+        matchedCount: saved.matchedCount,
+        skippedCount: saved.skippedCount,
+        failedCount: errors.length,
+        errors,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'មិនអាចរក្សាទុក Page Token ដែលអ៊ិនគ្រីបបានទេ។',
+      });
+    }
+  });
+
+  app.post('/api/auto-comment/process-queue', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    const result = await processDueCommentQueueJobs({
+      ownerId: supabaseUser.uid,
+      limit: 10,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/auto-comment/retry', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    const queueId =
+      typeof (req.body as { queueId?: unknown } | undefined)?.queueId === 'string'
+        ? ((req.body as { queueId: string }).queueId).trim()
+        : '';
+    if (!queueId) {
+      res.status(400).json({ error: 'Missing queueId' });
+      return;
+    }
+    const result = await retryFailedQueueJob(supabaseUser.uid, queueId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/auto-comment/cron', async (req, res) => {
+    const cronSecret = (process.env['CRON_SECRET'] || '').trim();
+    if (!cronSecret) {
+      res.status(503).json({ error: 'CRON_SECRET is not configured on the server.' });
+      return;
+    }
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const providedBuf = Buffer.from(authHeader.slice('Bearer '.length).trim(), 'utf8');
+    const expectedBuf = Buffer.from(cronSecret, 'utf8');
+    if (
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const result = await processDueCommentQueueJobs({ limit: 15 });
+    res.json(result);
   });
 
   app.use(

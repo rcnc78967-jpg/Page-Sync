@@ -70,7 +70,7 @@ export function isSupabaseAdminConfigured(): boolean {
   return getSupabaseAdminCredentials() !== null;
 }
 
-function getSupabaseAdmin(): SupabaseClient | null {
+export function getSupabaseAdmin(): SupabaseClient | null {
   const creds = getSupabaseAdminCredentials();
   if (!creds) return null;
 
