@@ -81,6 +81,8 @@ const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token'
 const DEFAULT_FACEBOOK_SCOPES = [
   'pages_show_list',
   'pages_read_engagement',
+  'pages_manage_metadata',
+  'pages_manage_engagement',
   'pages_messaging',
   'pages_read_user_content',
 ].join(',');
@@ -1651,6 +1653,31 @@ export function createApiApp() {
       url: statusUrl,
       confirmation_code: confirmationCode,
     });
+  });
+
+  app.post('/api/facebook/deauthorize', (req, res) => {
+    const { appSecret } = getFacebookCredentials();
+    if (!appSecret) {
+      res.status(503).json({ error: 'FACEBOOK_APP_SECRET is not configured on the server.' });
+      return;
+    }
+
+    const bodyObj = (req.body || {}) as { signed_request?: unknown };
+    const signedRequest =
+      typeof bodyObj.signed_request === 'string' ? bodyObj.signed_request.trim() : '';
+    if (!signedRequest) {
+      res.status(400).json({ error: 'Missing signed_request parameter.' });
+      return;
+    }
+
+    const verified = parseAndVerifyMetaSignedRequest(signedRequest, appSecret);
+    if (!verified || !verified.user_id) {
+      res.status(403).json({ error: 'Invalid Meta signed_request signature.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ ok: true });
   });
 
   app.get('/api/facebook/data-deletion/status', async (req, res) => {

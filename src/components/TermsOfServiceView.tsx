@@ -36,17 +36,17 @@ const TERMS_SECTIONS = [
     bullets: [
       'You must authenticate with a valid Google account and only connect Facebook Pages that you own or are explicitly authorized to manage (Admin / Editor role).',
       'អ្នកត្រូវប្រើគណនី Google ត្រឹមត្រូវ និងភ្ជាប់តែ Facebook Page ដែលអ្នកជាម្ចាស់ ឬមានសិទ្ធិគ្រប់គ្រងផ្លូវការប៉ុណ្ណោះ។',
-      'You are responsible for safeguarding your account access and disconnecting Facebook permissions whenever you stop using the service.',
-      'Access tokens obtained via Meta OAuth are kept server-side and are used solely to perform the features you authorize (syncing Page reports, viewing Messenger threads, and sending manual replies).',
+      'You are responsible for safeguarding your account access, configuring accurate automation rules, and disconnecting Facebook permissions whenever you stop using the service.',
+      'Access tokens obtained via Meta OAuth are kept strictly server-side (encrypted at rest for authorized background automation) and are used solely to perform the features you authorize: syncing Page reports, subscribing Webhooks (messages & feed), viewing Messenger threads, sending manual replies, and executing user-configured Auto Comment and Auto Inbox reply rules.',
     ],
   },
   {
     number: '3',
     title: 'ការប្រើប្រាស់ស្របច្បាប់ (Acceptable Use & Meta Platform Compliance)',
     bullets: [
-      'You agree to comply with Meta Platform Terms, Developer Policies, Messenger Platform Policies, and Meta Community Standards at all times.',
-      'You must NOT use the service to send spam, unsolicited bulk messages, deceptive content, harassment, or any unlawful material.',
-      'You must NOT attempt to reverse engineer, bypass authentication/RLS controls, probe other users’ data, or abuse API rate limits.',
+      'You agree to comply with Meta Platform Terms, Developer Policies, Messenger Platform Policies (including the 24-hour messaging window), and Meta Community Standards at all times.',
+      'You must NOT use manual or automated reply features (Auto Comment, Auto Inbox, or Chat Bot) to send spam, unsolicited bulk messages, deceptive content, harassment, or any unlawful material.',
+      'You must NOT attempt to reverse engineer, bypass authentication/RLS or membership quota controls, probe other users’ data, or abuse API rate limits.',
       'ការប្រើប្រាស់ខុសគោលការណ៍ Meta ឬផ្ញើសារ Spam អាចបណ្តាលឱ្យគណនីត្រូវបានផ្អាកបណ្ដោះអាសន្ន ឬបិទសិទ្ធិប្រើប្រាស់។',
     ],
   },
@@ -54,8 +54,8 @@ const TERMS_SECTIONS = [
     number: '4',
     title: 'ភាពជាម្ចាស់ទិន្នន័យ (Data Ownership & Privacy)',
     content: [
-      'You retain full ownership of your Facebook Page content, customer conversations, daily reports, and Chat Bot templates. We do not sell, rent, or share your business or customer data with advertisers or unauthorized third parties.',
-      'Data storage, authentication, and access control are powered by Supabase (PostgreSQL with Row Level Security), Meta Graph API, and Cloudinary for media uploads you choose to attach.',
+      'You retain full ownership of your Facebook Page content, customer conversations, daily reports, automation rules, and Chat Bot templates. We do not sell, rent, or share your business or customer data with advertisers or unauthorized third parties.',
+      'Data storage, authentication, and access control are powered by Supabase (PostgreSQL with Row Level Security), Meta Graph API / Webhooks, and Cloudinary for media uploads you choose to attach.',
     ],
   },
   {

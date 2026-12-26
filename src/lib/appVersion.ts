@@ -78,7 +78,7 @@ export const APP_VERSION_HISTORY: AppVersionEntry[] = [
     tag: 'major',
     changes: [
       'បង្កើតកម្មវិធី PagePulse ដំបូងសម្រាប់គ្រប់គ្រង និងវិភាគរបាយការណ៍ Page Facebook ប្រចាំថ្ងៃ។',
-      'រៀបចំប្រព័ន្ធចូលប្រើដោយគណនី Google (Firebase Authentication) និងរក្សាទុកទិន្នន័យឯកជនតាមគណនីនីមួយៗលើ Cloud Firestore។',
+      'រៀបចំប្រព័ន្ធចូលប្រើដោយគណនី Google និងរក្សាទុកទិន្នន័យឯកជនតាមគណនីនីមួយៗ (បច្ចុប្បន្នប្រើប្រាស់ Supabase Auth & PostgreSQL ជាមួយ RLS)។',
       'បន្ថែមទិដ្ឋភាពទូទៅ, របាយការណ៍ប្រចាំថ្ងៃ, ការគ្រប់គ្រង Page, និងការនាំចេញឯកសារ CSV។',
     ],
   },

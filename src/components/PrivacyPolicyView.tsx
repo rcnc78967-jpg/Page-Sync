@@ -27,63 +27,80 @@ interface PrivacyPolicyViewProps {
 const POLICY_SECTIONS = [
   {
     number: '1',
-    title: 'សេចក្តីផ្តើម និងគោលបំណង (Overview & Purpose)',
+    title: 'Overview & Purpose — សេចក្តីផ្តើម និងគោលបំណង',
     content: [
-      `${APP_NAME} គឺជាកម្មវិធីគេហទំព័រ (Web Application) ដែលត្រូវបានរចនា និងអភិវឌ្ឍឡើងដោយ ${APP_CREATOR} ដើម្បីជួយម្ចាស់អាជីវកម្ម និងក្រុមការងារគ្រប់គ្រង Page Facebook តាមដានរបាយការណ៍ប្រចាំថ្ងៃ ល្បឿនឆ្លើយតបអតិថិជន (SLA) និងគ្រប់គ្រងការឆ្លើយតបរហ័ស (Chat Bot) ឱ្យមានប្រសិទ្ធភាព។`,
-      'គោលការណ៍ឯកជនភាពនេះពន្យល់យ៉ាងច្បាស់អំពីប្រភេទទិន្នន័យដែលប្រព័ន្ធប្រមូល របៀបប្រើប្រាស់ វិធានការការពារសុវត្ថិភាព និងសិទ្ធិរបស់អ្នកប្រើប្រាស់ស្របតាមស្តង់ដារកម្មវិធីគេហទំព័រ និងគោលការណ៍ Meta Platform។',
+      `${APP_NAME} is a web application developed and operated by ${APP_CREATOR} to help Facebook Page owners and business teams track daily Page reports, monitor customer response times (SLA), manage Messenger Live Chat, and run user-configured Auto Comment and Auto Inbox reply workflows.`,
+      `${APP_NAME} គឺជាកម្មវិធីគេហទំព័រ (Web Application) ដែលត្រូវបានរចនា និងអភិវឌ្ឍឡើងដោយ ${APP_CREATOR} ដើម្បីជួយម្ចាស់អាជីវកម្ម និងក្រុមការងារគ្រប់គ្រង Page Facebook តាមដានរបាយការណ៍ប្រចាំថ្ងៃ ល្បឿនឆ្លើយតបអតិថិជន (SLA) និងគ្រប់គ្រងការឆ្លើយតបរហ័ស (Live Chat, Chat Bot, Auto Comment និង Auto Inbox) ឱ្យមានប្រសិទ្ធភាព។`,
+      'This Privacy Policy clearly explains what information we collect, which Meta permissions we request, how data is protected, and how users can disconnect or permanently delete their data in compliance with Meta Platform Policies.',
     ],
   },
   {
     number: '2',
-    title: 'ទិន្នន័យដែលប្រព័ន្ធប្រមូល (Information We Collect)',
+    title: 'Information We Collect — ទិន្នន័យដែលប្រព័ន្ធប្រមូល',
     bullets: [
-      'ព័ត៌មានគណនីចូលប្រើ (Google Account): ឈ្មោះ អ៊ីមែល រូបភាពប្រវត្តិរូប និងលេខសម្គាល់គណនី (UID) តាមរយៈ Supabase Authentication (Google OAuth) ដើម្បីផ្ទៀងផ្ទាត់អត្តសញ្ញាណ និងបែងចែកទិន្នន័យឯកជន។',
-      'ទិន្នន័យ Page Facebook (Meta Graph API): ឈ្មោះ Page លេខសម្គាល់ Page (Page ID) សារ Messenger Chat, ពេលវេលាផ្ញើសារ និងឈ្មោះអ្នកឆ្លើយតប ចំពោះតែ Page ដែលអ្នកបានភ្ជាប់ និងអនុញ្ញាតប៉ុណ្ណោះ។',
-      'ទិន្នន័យរបាយការណ៍ និងការកំណត់: របាយការណ៍ប្រចាំថ្ងៃ គោលដៅ Chat កំណត់ត្រាមិន Reply និងសារគំរូ Chat Bot ដែលអ្នកបានបង្កើតផ្ទាល់។',
-      'ឯកសារមេឌៀ Chat Bot (Cloudinary): រូបភាព វីដេអូ និងសារសំឡេងដែលអ្នកជ្រើសរើស Upload ដើម្បីផ្ញើទៅកាន់អតិថិជនតាមរយៈ Page របស់អ្នក។',
+      'Account Information (Google OAuth via Supabase Auth): Your name, email address, profile photo, and unique account ID (UID) to authenticate sign-in and isolate each user’s workspace. (ឈ្មោះ អ៊ីមែល រូបភាព និង UID តាមរយៈ Supabase Auth ដើម្បីផ្ទៀងផ្ទាត់អត្តសញ្ញាណ និងបែងចែកទិន្នន័យឯកជន។)',
+      'Facebook Page & Messenger Data (Meta Graph API & Webhooks): Only for Pages you explicitly connect and authorize — Page name, Page ID, Business Portfolio Page list (if selected), Messenger conversations, message timestamps, sender/responder labels, and public post comments/commenter IDs/names needed to execute Auto Comment & Auto Inbox rules. (ទិន្នន័យ Page, សារ Messenger, Comment និងឈ្មោះអ្នកឆ្លើយតប ចំពោះតែ Page ដែលអ្នកបានភ្ជាប់ និងអនុញ្ញាតប៉ុណ្ណោះ។)',
+      'Reports, Automation Rules & Quotas: Daily reports, SLA targets, missed-reply logs, Chat Bot templates, Auto Comment / Auto Inbox keyword rules, execution queue status, membership plan tier, and monthly automated reply counts. (របាយការណ៍, វិធាន Auto Comment / Auto Inbox, សារគំរូ Chat Bot, និងស្ថិតិ Quota ប្រចាំខែ។)',
+      'Chat Bot Media Files (Cloudinary): Images, videos, and voice recordings you choose to upload for sending replies through your connected Facebook Page. (រូបភាព វីដេអូ និងសារសំឡេងដែលអ្នក Upload ដើម្បីផ្ញើទៅកាន់អតិថិជន។)',
     ],
   },
   {
     number: '3',
-    title: 'របៀបប្រើប្រាស់ទិន្នន័យ (How We Use Your Information)',
+    title: 'Meta / Facebook Permissions We Use — សិទ្ធិ Meta API ដែលប្រើប្រាស់',
     bullets: [
-      'បង្ហាញផ្ទាំងទិដ្ឋភាពទូទៅ របាយការណ៍ថ្ងៃថ្មី និងស្ថិតិឆ្លើយតប (Reply លឿន / មធ្យម / យឺត / មិន Reply) ជូនតែម្ចាស់គណនី។',
-      'ផ្ញើសារឆ្លើយតប ឬសារគំរូ Chat Bot ទៅកាន់អតិថិជននៅលើ Page Facebook តាមការបញ្ជាផ្ទាល់របស់អ្នក។',
-      'ផ្ដល់សំឡេងជូនដំណឹង និងការធ្វើបច្ចុប្បន្នភាពទិន្នន័យភ្លាមៗ (Live Sync) តាមរយៈ Meta Webhooks។',
-      'កម្មវិធីមិនលក់ មិនជួល និងមិនចែករំលែកទិន្នន័យផ្ទាល់ខ្លួន ឬទិន្នន័យអតិថិជនរបស់អ្នកទៅកាន់ភាគីផ្សាយពាណិជ្ជកម្មឡើយ។',
+      'pages_show_list: Retrieve the list of Facebook Pages you manage so you can choose which Pages to connect.',
+      'pages_read_engagement: Read Page post details, comments, and engagement metrics required for reporting and Auto Comment detection.',
+      'pages_manage_metadata: Automatically subscribe your connected Pages to Meta Webhooks (messages, messaging_postbacks, message_echoes, and feed) for real-time updates.',
+      'pages_manage_engagement: Send public comment replies and Private Replies (Comment-to-Inbox) strictly according to Auto Comment rules you enable.',
+      'pages_messaging: Receive and send Facebook Messenger messages, Live Chat replies, typing indicators, and keyword-triggered Auto Inbox replies within Meta’s messaging policies.',
+      'business_management (optional, only when connecting Business Portfolio Pages): Display Pages owned or managed through your Meta Business Portfolio.',
     ],
   },
   {
     number: '4',
-    title: 'សេវាភាគីទី៣ (Third-Party Services)',
+    title: 'How We Use Your Information — របៀបប្រើប្រាស់ទិន្នន័យ',
     bullets: [
-      'Supabase (Google Authentication, PostgreSQL & Realtime): សម្រាប់ផ្ទៀងផ្ទាត់ការចូលប្រើ និងរក្សាទុកទិន្នន័យដោយមានច្បាប់សុវត្ថិភាព Row Level Security (RLS) បែងចែកតាមគណនីនីមួយៗ។',
-      'Meta / Facebook Platform (OAuth, Graph API & Webhooks): សម្រាប់ភ្ជាប់ Page ទាញយកទិន្នន័យសន្ទនា និងផ្ញើសារឆ្លើយតបផ្លូវការ។',
-      'Cloudinary: សម្រាប់ផ្ទុក និងចែកចាយឯកសារមេឌៀ (រូបភាព វីដេអូ សំឡេង) ដោយប្រើប្រព័ន្ធ Signed Upload ដែលមានសុវត្ថិភាព។',
+      'Display daily Page overview, response-time SLA metrics (Fast / Medium / Slow / Missed), and Live Chat conversations exclusively to the authorized Page owner/account.',
+      'Send manual replies, multi-step Chat Bot messages, Auto Comment public/private replies, and keyword-triggered Auto Inbox replies strictly based on rules configured by the Page owner.',
+      'Deliver real-time notifications and background queue processing via Meta Webhooks without unnecessary polling.',
+      'Enforce workspace membership plan limits (connected Page count and monthly automated message usage counters).',
+      'We do NOT sell, rent, or share personal data or your customers’ Messenger/comment data with advertisers or unauthorized third parties. (កម្មវិធីមិនលក់ មិនជួល និងមិនចែករំលែកទិន្នន័យផ្ទាល់ខ្លួន ឬទិន្នន័យអតិថិជនទៅឱ្យភាគីផ្សាយពាណិជ្ជកម្មឡើយ។)',
     ],
   },
   {
     number: '5',
-    title: 'សុវត្ថិភាព និងការរក្សាទុកទិន្នន័យ (Security & Data Retention)',
-    content: [
-      'រាល់ការបញ្ជូនទិន្នន័យទាំងអស់ត្រូវបានការពារតាមរយៈការអ៊ិនគ្រីប HTTPS/TLS។ កូនសោសម្ងាត់ (API Secrets និង Access Tokens) ត្រូវបានរក្សាទុកតែនៅផ្នែក Server ប៉ុណ្ណោះ ហើយមិនត្រូវបានបង្ហាញលើ Browser របស់អ្នកប្រើប្រាស់ទេ។',
-      'ទិន្នន័យរបស់គណនីនីមួយៗត្រូវបានការពារដាច់ដោយឡែកពីគ្នាតាមច្បាប់ PostgreSQL Row Level Security (RLS) ដូច្នេះមានតែម្ចាស់គណនីដែលបានចូលប្រើត្រឹមត្រូវប៉ុណ្ណោះដែលអាចមើល ឬកែប្រែទិន្នន័យរបស់ខ្លួនបាន។',
+    title: 'Third-Party Services — សេវាភាគីទី៣',
+    bullets: [
+      'Supabase (Google Authentication, PostgreSQL & Realtime): Authentication, database storage, and strict per-user isolation using Row Level Security (RLS).',
+      'Meta / Facebook Platform (OAuth, Graph API & Webhooks): Official integration for connecting Pages, receiving real-time Messenger/feed events, and sending authorized replies.',
+      'Cloudinary: Secure signed-upload storage and delivery for Chat Bot media attachments (images, audio, video).',
     ],
   },
   {
     number: '6',
-    title: 'សិទ្ធិអ្នកប្រើប្រាស់ និងការលុបទិន្នន័យ (User Rights & Data Deletion)',
-    bullets: [
-      'អ្នកអាចផ្ដាច់ការភ្ជាប់គណនី Facebook បានគ្រប់ពេលនៅក្នុងទំព័រ «ការកំណត់» ឬដកសិទ្ធិកម្មវិធីផ្ទាល់ពីការកំណត់ Business Integrations របស់ Facebook។',
-      'អ្នកអាចលុប Page, របាយការណ៍ប្រចាំថ្ងៃ, កំណត់ត្រាសន្ទនា, ឬសារគំរូ Chat Bot ណាមួយបានគ្រប់ពេលដោយផ្ទាល់ពីក្នុងកម្មវិធី។',
-      `ប្រសិនបើអ្នកចង់ស្នើសុំលុបទិន្នន័យគណនីទាំងអស់ជាអចិន្ត្រៃយ៍ សូមទាក់ទងមកកាន់អ្នកបង្កើត ${APP_CREATOR} តាមរយៈអ៊ីមែល ${APP_CONTACT_EMAIL}។`,
+    title: 'Security & Data Retention — សុវត្ថិភាព និងការរក្សាទុកទិន្នន័យ',
+    content: [
+      'All network traffic is encrypted via HTTPS/TLS. API secrets and OAuth credentials are kept strictly server-side and never exposed to browsers. For 24/7 background Auto Comment and Auto Inbox execution, Page Access Tokens are encrypted at rest (AES-256-GCM) inside a server-only table inaccessible to client accounts.',
+      'Each user’s workspace records are isolated via PostgreSQL Row Level Security (RLS), ensuring only the authenticated account owner can view or manage their Pages, rules, reports, and conversations.',
+      'We retain Page interaction and queue data only while your account remains active and connected, or until you delete the records or submit a Data Deletion request.',
     ],
   },
   {
     number: '7',
-    title: 'ការធ្វើបច្ចុប្បន្នភាពគោលការណ៍ (Policy Updates)',
+    title: 'User Rights & Data Deletion — សិទ្ធិអ្នកប្រើប្រាស់ និងការលុបទិន្នន័យ',
+    bullets: [
+      'You may disconnect Facebook at any time inside Settings (“ផ្ដាច់ Facebook”) or remove the app directly from your Facebook Business Integrations settings.',
+      'When you remove the app from Facebook, Meta triggers our automated Data Deletion Callback (/api/facebook/data-deletion) to erase matching interaction, SLA alert, and pending reply-queue records and provide a confirmation code.',
+      'You may delete any Page, daily report, conversation log, automation rule, or Chat Bot template directly inside the app at any time.',
+      `To request complete permanent erasure of your account and all stored data, please contact ${APP_CREATOR} at ${APP_CONTACT_EMAIL} or visit our Data Deletion Instructions page.`,
+    ],
+  },
+  {
+    number: '8',
+    title: 'Policy Updates — ការធ្វើបច្ចុប្បន្នភាពគោលការណ៍',
     content: [
-      `គោលការណ៍ឯកជនភាពនេះអាចត្រូវបានកែសម្រួលបន្ថែមនៅពេលកម្មវិធីមានមុខងារថ្មីៗ ឬដើម្បីអនុលោមតាមបទប្បញ្ញត្តិថ្មីរបស់ Meta និង Google។ រាល់ការកែប្រែសំខាន់ៗនឹងត្រូវបានកត់ត្រាទុកក្នុងតារាងប្រវត្តិ Version ខាងក្រោម (កំណែបច្ចុប្បន្ន៖ ${APP_VERSION} · ${APP_RELEASE_DATE})។`,
+      `This Privacy Policy may be updated as new features are released or to remain compliant with Meta and Google platform requirements. Significant updates are recorded in the Version History below (Current version: ${APP_VERSION} · ${APP_RELEASE_DATE}).`,
+      `គោលការណ៍ឯកជនភាពនេះអាចត្រូវបានកែសម្រួលបន្ថែមនៅពេលកម្មវិធីមានមុខងារថ្មីៗ ឬដើម្បីអនុលោមតាមបទប្បញ្ញត្តិថ្មីរបស់ Meta និង Google (កំណែបច្ចុប្បន្ន៖ ${APP_VERSION} · ${APP_RELEASE_DATE})។`,
     ],
   },
 ];

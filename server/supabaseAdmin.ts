@@ -528,29 +528,42 @@ export async function deleteFacebookUserDataAndRecordRequest(
 
   if (safeFbUserId) {
     try {
-      const [intRes1, intRes2, alertRes1, alertRes2] = await Promise.all([
-        admin
-          .from('page_interactions')
-          .delete({ count: 'exact' })
-          .eq('actor_id', safeFbUserId),
-        admin
-          .from('page_interactions')
-          .delete({ count: 'exact' })
-          .eq('responder_id', safeFbUserId),
-        admin
-          .from('missed_sla_alerts')
-          .delete({ count: 'exact' })
-          .eq('actor_id', safeFbUserId),
-        admin
-          .from('missed_sla_alerts')
-          .delete({ count: 'exact' })
-          .eq('responder_id', safeFbUserId),
-      ]);
+      const [intRes1, intRes2, alertRes1, alertRes2, commentQueueRes, inboxQueueRes] =
+        await Promise.all([
+          admin
+            .from('page_interactions')
+            .delete({ count: 'exact' })
+            .eq('actor_id', safeFbUserId),
+          admin
+            .from('page_interactions')
+            .delete({ count: 'exact' })
+            .eq('responder_id', safeFbUserId),
+          admin
+            .from('missed_sla_alerts')
+            .delete({ count: 'exact' })
+            .eq('actor_id', safeFbUserId),
+          admin
+            .from('missed_sla_alerts')
+            .delete({ count: 'exact' })
+            .eq('responder_id', safeFbUserId),
+          admin
+            .from('comment_reply_queue')
+            .delete({ count: 'exact' })
+            .eq('commenter_id', safeFbUserId),
+          admin
+            .from('inbox_reply_queue')
+            .delete({ count: 'exact' })
+            .eq('sender_psid', safeFbUserId),
+        ]);
 
       if (intRes1.error || intRes2.error || alertRes1.error || alertRes2.error) {
         status = 'pending_manual';
       } else {
-        deletedInteractions = (intRes1.count ?? 0) + (intRes2.count ?? 0);
+        deletedInteractions =
+          (intRes1.count ?? 0) +
+          (intRes2.count ?? 0) +
+          (commentQueueRes.error ? 0 : (commentQueueRes.count ?? 0)) +
+          (inboxQueueRes.error ? 0 : (inboxQueueRes.count ?? 0));
         deletedAlerts = (alertRes1.count ?? 0) + (alertRes2.count ?? 0);
       }
     } catch {
