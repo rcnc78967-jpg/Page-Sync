@@ -479,3 +479,149 @@ export async function persistWebhookEventsToSupabase(
 
   return { savedCount, savedEventKeys, failedCount };
 }
+
+export interface DataDeletionStatusRecord {
+  confirmationCode: string;
+  status: 'completed' | 'pending_manual';
+  deletedInteractions: number;
+  deletedAlerts: number;
+  requestedAt: string;
+  completedAt: string | null;
+}
+
+const memoryDeletionLog = new Map<string, DataDeletionStatusRecord>();
+const MAX_MEMORY_DELETION_LOG = 500;
+
+function rememberDeletionRecord(record: DataDeletionStatusRecord): void {
+  if (memoryDeletionLog.size >= MAX_MEMORY_DELETION_LOG) {
+    const oldestKey = memoryDeletionLog.keys().next().value;
+    if (oldestKey) memoryDeletionLog.delete(oldestKey);
+  }
+  memoryDeletionLog.set(record.confirmationCode, record);
+}
+
+export async function deleteFacebookUserDataAndRecordRequest(
+  confirmationCode: string,
+  fbUserId: string,
+): Promise<DataDeletionStatusRecord> {
+  const safeCode = confirmationCode.trim();
+  const safeFbUserId = fbUserId.replace(/[^0-9]/g, '').slice(0, 64);
+  const nowIso = new Date().toISOString();
+
+  const admin = getSupabaseAdmin();
+  if (!admin) {
+    const fallbackRecord: DataDeletionStatusRecord = {
+      confirmationCode: safeCode,
+      status: 'pending_manual',
+      deletedInteractions: 0,
+      deletedAlerts: 0,
+      requestedAt: nowIso,
+      completedAt: null,
+    };
+    rememberDeletionRecord(fallbackRecord);
+    return fallbackRecord;
+  }
+
+  let deletedInteractions = 0;
+  let deletedAlerts = 0;
+  let status: 'completed' | 'pending_manual' = 'completed';
+
+  if (safeFbUserId) {
+    try {
+      const [intRes1, intRes2, alertRes1, alertRes2] = await Promise.all([
+        admin
+          .from('page_interactions')
+          .delete({ count: 'exact' })
+          .eq('actor_id', safeFbUserId),
+        admin
+          .from('page_interactions')
+          .delete({ count: 'exact' })
+          .eq('responder_id', safeFbUserId),
+        admin
+          .from('missed_sla_alerts')
+          .delete({ count: 'exact' })
+          .eq('actor_id', safeFbUserId),
+        admin
+          .from('missed_sla_alerts')
+          .delete({ count: 'exact' })
+          .eq('responder_id', safeFbUserId),
+      ]);
+
+      if (intRes1.error || intRes2.error || alertRes1.error || alertRes2.error) {
+        status = 'pending_manual';
+      } else {
+        deletedInteractions = (intRes1.count ?? 0) + (intRes2.count ?? 0);
+        deletedAlerts = (alertRes1.count ?? 0) + (alertRes2.count ?? 0);
+      }
+    } catch {
+      status = 'pending_manual';
+    }
+  }
+
+  const completedAt = status === 'completed' ? new Date().toISOString() : null;
+  const record: DataDeletionStatusRecord = {
+    confirmationCode: safeCode,
+    status,
+    deletedInteractions,
+    deletedAlerts,
+    requestedAt: nowIso,
+    completedAt,
+  };
+
+  rememberDeletionRecord(record);
+
+  try {
+    await admin.from('data_deletion_requests').upsert(
+      {
+        confirmation_code: safeCode,
+        fb_user_id: safeFbUserId,
+        status,
+        deleted_interactions: deletedInteractions,
+        deleted_alerts: deletedAlerts,
+        requested_at: nowIso,
+        completed_at: completedAt,
+      },
+      { onConflict: 'confirmation_code' },
+    );
+  } catch (err) {
+    console.warn(
+      '[supabaseAdmin] Could not store data_deletion_requests row (run updated schema.sql):',
+      err instanceof Error ? err.message : 'Unknown error',
+    );
+  }
+
+  return record;
+}
+
+export async function getDataDeletionRequestStatus(
+  confirmationCode: string,
+): Promise<DataDeletionStatusRecord | null> {
+  const safeCode = confirmationCode.trim();
+  const admin = getSupabaseAdmin();
+  if (admin) {
+    try {
+      const { data, error } = await admin
+        .from('data_deletion_requests')
+        .select(
+          'confirmation_code, status, deleted_interactions, deleted_alerts, requested_at, completed_at',
+        )
+        .eq('confirmation_code', safeCode)
+        .maybeSingle();
+
+      if (!error && data) {
+        return {
+          confirmationCode: String(data['confirmation_code'] ?? safeCode),
+          status: data['status'] === 'pending_manual' ? 'pending_manual' : 'completed',
+          deletedInteractions: Number(data['deleted_interactions'] ?? 0),
+          deletedAlerts: Number(data['deleted_alerts'] ?? 0),
+          requestedAt: String(data['requested_at'] ?? ''),
+          completedAt: data['completed_at'] ? String(data['completed_at']) : null,
+        };
+      }
+    } catch {
+      // Fallback to in-memory map if table isn't created yet
+    }
+  }
+  return memoryDeletionLog.get(safeCode) ?? null;
+}
+

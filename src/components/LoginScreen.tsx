@@ -99,24 +99,38 @@ export function LoginScreen({ onOpenPrivacy }: LoginScreenProps) {
           </p>
 
           <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-            {onOpenPrivacy ? (
-              <button
-                type="button"
-                onClick={onOpenPrivacy}
-                className="inline-flex items-center gap-1.5 font-medium text-emerald-700 hover:text-emerald-800 hover:underline"
-              >
-                <Shield3D className="w-4 h-4 shrink-0" />
-                <span>Privacy Policy</span>
-              </button>
-            ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              {onOpenPrivacy ? (
+                <button
+                  type="button"
+                  onClick={onOpenPrivacy}
+                  className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:text-emerald-800 hover:underline whitespace-nowrap"
+                >
+                  <Shield3D className="w-3.5 h-3.5 shrink-0" />
+                  <span>Privacy</span>
+                </button>
+              ) : (
+                <a
+                  href="/privacy"
+                  className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:text-emerald-800 hover:underline whitespace-nowrap"
+                >
+                  <Shield3D className="w-3.5 h-3.5 shrink-0" />
+                  <span>Privacy</span>
+                </a>
+              )}
               <a
-                href="#privacy"
-                className="inline-flex items-center gap-1.5 font-medium text-emerald-700 hover:text-emerald-800 hover:underline"
+                href="/terms"
+                className="font-medium text-blue-700 hover:text-blue-800 hover:underline whitespace-nowrap"
               >
-                <Shield3D className="w-4 h-4 shrink-0" />
-                <span>Privacy Policy</span>
+                Terms
               </a>
-            )}
+              <a
+                href="/data-deletion"
+                className="font-medium text-rose-700 hover:text-rose-800 hover:underline whitespace-nowrap"
+              >
+                Data Deletion
+              </a>
+            </div>
             <span className="font-mono text-[11px] text-slate-400">
               {APP_VERSION} · {APP_CREATOR}
             </span>

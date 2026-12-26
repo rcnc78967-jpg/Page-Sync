@@ -52,6 +52,8 @@ import {
   type CloudinaryUploadKind,
 } from './cloudinary.ts';
 import {
+  deleteFacebookUserDataAndRecordRequest,
+  getDataDeletionRequestStatus,
   isSupabaseAdminConfigured,
   persistWebhookEventsToSupabase,
   verifySupabaseAccessToken,
@@ -276,9 +278,14 @@ export function createApiApp() {
     },
   });
   const jsonReply = express.json({ limit: '2mb' });
+  const formUrlEncoded = express.urlencoded({ extended: false, limit: '64kb' });
   app.use((req, res, next) => {
     if (req.path === '/api/facebook/reply') {
       jsonReply(req, res, next);
+      return;
+    }
+    if (req.is('application/x-www-form-urlencoded')) {
+      formUrlEncoded(req, res, next);
       return;
     }
     jsonDefault(req, res, next);
@@ -1464,6 +1471,119 @@ export function createApiApp() {
       ownerKey,
     });
     res.json(signed);
+  });
+
+  // 10. Meta App Review — Official Data Deletion Request Callback & Status Lookup
+  const DATA_DELETION_CODE_REGEX = /^ppdel_[a-f0-9]{16,40}$/;
+
+  function decodeBase64Url(input: string): Buffer {
+    const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    return Buffer.from(`${normalized}${'='.repeat(padLen)}`, 'base64');
+  }
+
+  function parseAndVerifyMetaSignedRequest(
+    signedRequest: string,
+    appSecret: string,
+  ): { user_id?: string; algorithm?: string } | null {
+    const parts = signedRequest.split('.');
+    if (parts.length !== 2) return null;
+    const [encodedSig, encodedPayload] = parts;
+    if (!encodedSig || !encodedPayload) return null;
+
+    let sigBuf: Buffer;
+    let payloadBuf: Buffer;
+    try {
+      sigBuf = decodeBase64Url(encodedSig);
+      payloadBuf = decodeBase64Url(encodedPayload);
+    } catch {
+      return null;
+    }
+
+    const expectedSig = crypto
+      .createHmac('sha256', appSecret)
+      .update(encodedPayload)
+      .digest();
+
+    if (sigBuf.length !== expectedSig.length || !crypto.timingSafeEqual(sigBuf, expectedSig)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(payloadBuf.toString('utf8')) as {
+        user_id?: unknown;
+        algorithm?: unknown;
+      };
+      if (String(parsed.algorithm || '').toUpperCase() !== 'HMAC-SHA256') {
+        return null;
+      }
+      const userId =
+        typeof parsed.user_id === 'string' && NUMERIC_ID_REGEX.test(parsed.user_id)
+          ? parsed.user_id
+          : '';
+      return {
+        algorithm: 'HMAC-SHA256',
+        user_id: userId,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  app.post('/api/facebook/data-deletion', async (req, res) => {
+    const { appSecret } = getFacebookCredentials();
+    if (!appSecret) {
+      res.status(503).json({ error: 'FACEBOOK_APP_SECRET is not configured on the server.' });
+      return;
+    }
+
+    const bodyObj = (req.body || {}) as { signed_request?: unknown };
+    const signedRequest =
+      typeof bodyObj.signed_request === 'string' ? bodyObj.signed_request.trim() : '';
+    if (!signedRequest) {
+      res.status(400).json({ error: 'Missing signed_request parameter.' });
+      return;
+    }
+
+    const verified = parseAndVerifyMetaSignedRequest(signedRequest, appSecret);
+    if (!verified || !verified.user_id) {
+      res.status(403).json({ error: 'Invalid Meta signed_request signature.' });
+      return;
+    }
+
+    const confirmationCode = `ppdel_${crypto.randomBytes(12).toString('hex')}`;
+    await deleteFacebookUserDataAndRecordRequest(confirmationCode, verified.user_id);
+
+    const statusUrl = `${getRequestAppUrl(req)}/data-deletion?code=${confirmationCode}`;
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      url: statusUrl,
+      confirmation_code: confirmationCode,
+    });
+  });
+
+  app.get('/api/facebook/data-deletion/status', async (req, res) => {
+    const rawCode = typeof req.query['code'] === 'string' ? req.query['code'].trim() : '';
+    if (!DATA_DELETION_CODE_REGEX.test(rawCode)) {
+      res.status(400).json({ error: 'Invalid confirmation code format.' });
+      return;
+    }
+
+    const record = await getDataDeletionRequestStatus(rawCode);
+    if (!record) {
+      res.status(404).json({ error: 'Confirmation code not found.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      confirmationCode: record.confirmationCode,
+      status: record.status,
+      deletedInteractions: record.deletedInteractions,
+      deletedAlerts: record.deletedAlerts,
+      requestedAt: record.requestedAt,
+      completedAt: record.completedAt,
+    });
   });
 
   app.use(

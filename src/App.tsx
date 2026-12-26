@@ -36,6 +36,8 @@ import { PageInteractionsModal } from './components/PageInteractionsModal';
 import { PageSummaryView } from './components/PageSummaryView';
 import { PagesView } from './components/PagesView';
 import { PrivacyPolicyView } from './components/PrivacyPolicyView';
+import { TermsOfServiceView } from './components/TermsOfServiceView';
+import { DataDeletionView } from './components/DataDeletionView';
 import { RateLimitView } from './components/RateLimitView';
 import { ReportFormModal } from './components/ReportFormModal';
 import { ProfileMenuButton } from './components/ProfileMenuButton';
@@ -141,6 +143,8 @@ type ActiveTab =
   | 'rate-limit'
   | 'pages'
   | 'privacy'
+  | 'terms'
+  | 'data-deletion'
   | 'developer';
 
 const AUTO_SYNC_TTL_MS = 15 * 60 * 1000;
@@ -2191,7 +2195,7 @@ function WorkspaceShell() {
         </nav>
 
         {/* Pinned Sidebar Footer */}
-        <div className="px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:pb-3 border-t border-slate-200 bg-white shrink-0">
+        <div className="px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:pb-3 border-t border-slate-200 bg-white shrink-0 space-y-1.5">
           <PWAInstallSidebarButton />
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
             <button
@@ -2202,7 +2206,27 @@ function WorkspaceShell() {
               }}
               className="hover:text-emerald-700 hover:underline truncate"
             >
-              Privacy Policy
+              Privacy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('terms');
+                setMobileNavOpen(false);
+              }}
+              className="hover:text-blue-700 hover:underline truncate"
+            >
+              Terms
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('data-deletion');
+                setMobileNavOpen(false);
+              }}
+              className="hover:text-rose-700 hover:underline truncate"
+            >
+              Deletion
             </button>
             <button
               type="button"
@@ -2604,7 +2628,26 @@ function WorkspaceShell() {
             />
           )}
 
-          {activeTab === 'privacy' && <PrivacyPolicyView />}
+          {activeTab === 'privacy' && (
+            <PrivacyPolicyView
+              onNavigateTerms={() => setActiveTab('terms')}
+              onNavigateDataDeletion={() => setActiveTab('data-deletion')}
+            />
+          )}
+
+          {activeTab === 'terms' && (
+            <TermsOfServiceView
+              onNavigatePrivacy={() => setActiveTab('privacy')}
+              onNavigateDataDeletion={() => setActiveTab('data-deletion')}
+            />
+          )}
+
+          {activeTab === 'data-deletion' && (
+            <DataDeletionView
+              onNavigatePrivacy={() => setActiveTab('privacy')}
+              onNavigateTerms={() => setActiveTab('terms')}
+            />
+          )}
 
           {activeTab === 'developer' && isMasterDeveloper && (
             <DeveloperKeyView
@@ -2734,17 +2777,24 @@ function WorkspaceShell() {
   );
 }
 
+type PublicLegalRoute = 'privacy' | 'terms' | 'data-deletion' | null;
+
+function resolvePublicLegalRoute(): PublicLegalRoute {
+  if (typeof window === 'undefined') return null;
+  const p = window.location.pathname.replace(/\/+$/, '') || '/';
+  const h = window.location.hash;
+  if (p === '/privacy' || h === '#privacy') return 'privacy';
+  if (p === '/terms' || h === '#terms') return 'terms';
+  if (p === '/data-deletion' || h === '#data-deletion') return 'data-deletion';
+  return null;
+}
+
 export default function App() {
-  const [showPublicPrivacy, setShowPublicPrivacy] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.location.pathname === '/privacy' || window.location.hash === '#privacy';
-  });
+  const [publicRoute, setPublicRoute] = useState<PublicLegalRoute>(() => resolvePublicLegalRoute());
 
   useEffect(() => {
     const syncRoute = () => {
-      setShowPublicPrivacy(
-        window.location.pathname === '/privacy' || window.location.hash === '#privacy',
-      );
+      setPublicRoute(resolvePublicLegalRoute());
     };
     window.addEventListener('hashchange', syncRoute);
     window.addEventListener('popstate', syncRoute);
@@ -2754,17 +2804,40 @@ export default function App() {
     };
   }, []);
 
-  if (showPublicPrivacy) {
+  const navigatePublic = (route: PublicLegalRoute) => {
+    const nextPath = route ? `/${route}` : '/';
+    window.history.pushState(null, '', nextPath);
+    setPublicRoute(route);
+  };
+
+  if (publicRoute) {
     return (
       <ErrorBoundary>
         <div className="min-h-screen bg-slate-50 py-8 px-4 sm:px-6 lg:px-8">
-          <PrivacyPolicyView
-            backLabel="← ត្រឡប់ទៅទំព័រចូលប្រើប្រាស់"
-            onBack={() => {
-              window.history.replaceState(null, '', '/');
-              setShowPublicPrivacy(false);
-            }}
-          />
+          {publicRoute === 'privacy' && (
+            <PrivacyPolicyView
+              backLabel="← ត្រឡប់ទៅទំព័រចូលប្រើប្រាស់"
+              onBack={() => navigatePublic(null)}
+              onNavigateTerms={() => navigatePublic('terms')}
+              onNavigateDataDeletion={() => navigatePublic('data-deletion')}
+            />
+          )}
+          {publicRoute === 'terms' && (
+            <TermsOfServiceView
+              backLabel="← ត្រឡប់ទៅទំព័រចូលប្រើប្រាស់"
+              onBack={() => navigatePublic(null)}
+              onNavigatePrivacy={() => navigatePublic('privacy')}
+              onNavigateDataDeletion={() => navigatePublic('data-deletion')}
+            />
+          )}
+          {publicRoute === 'data-deletion' && (
+            <DataDeletionView
+              backLabel="← ត្រឡប់ទៅទំព័រចូលប្រើប្រាស់"
+              onBack={() => navigatePublic(null)}
+              onNavigatePrivacy={() => navigatePublic('privacy')}
+              onNavigateTerms={() => navigatePublic('terms')}
+            />
+          )}
         </div>
       </ErrorBoundary>
     );

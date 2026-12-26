@@ -20,6 +20,8 @@ import {
 interface PrivacyPolicyViewProps {
   onBack?: () => void;
   backLabel?: string;
+  onNavigateTerms?: () => void;
+  onNavigateDataDeletion?: () => void;
 }
 
 const POLICY_SECTIONS = [
@@ -35,7 +37,7 @@ const POLICY_SECTIONS = [
     number: '2',
     title: 'ទិន្នន័យដែលប្រព័ន្ធប្រមូល (Information We Collect)',
     bullets: [
-      'ព័ត៌មានគណនីចូលប្រើ (Google Account): ឈ្មោះ អ៊ីមែល រូបភាពប្រវត្តិរូប និងលេខសម្គាល់គណនី (UID) តាមរយៈ Firebase Authentication ដើម្បីផ្ទៀងផ្ទាត់អត្តសញ្ញាណ និងបែងចែកទិន្នន័យឯកជន។',
+      'ព័ត៌មានគណនីចូលប្រើ (Google Account): ឈ្មោះ អ៊ីមែល រូបភាពប្រវត្តិរូប និងលេខសម្គាល់គណនី (UID) តាមរយៈ Supabase Authentication (Google OAuth) ដើម្បីផ្ទៀងផ្ទាត់អត្តសញ្ញាណ និងបែងចែកទិន្នន័យឯកជន។',
       'ទិន្នន័យ Page Facebook (Meta Graph API): ឈ្មោះ Page លេខសម្គាល់ Page (Page ID) សារ Messenger Chat, ពេលវេលាផ្ញើសារ និងឈ្មោះអ្នកឆ្លើយតប ចំពោះតែ Page ដែលអ្នកបានភ្ជាប់ និងអនុញ្ញាតប៉ុណ្ណោះ។',
       'ទិន្នន័យរបាយការណ៍ និងការកំណត់: របាយការណ៍ប្រចាំថ្ងៃ គោលដៅ Chat កំណត់ត្រាមិន Reply និងសារគំរូ Chat Bot ដែលអ្នកបានបង្កើតផ្ទាល់។',
       'ឯកសារមេឌៀ Chat Bot (Cloudinary): រូបភាព វីដេអូ និងសារសំឡេងដែលអ្នកជ្រើសរើស Upload ដើម្បីផ្ញើទៅកាន់អតិថិជនតាមរយៈ Page របស់អ្នក។',
@@ -55,7 +57,7 @@ const POLICY_SECTIONS = [
     number: '4',
     title: 'សេវាភាគីទី៣ (Third-Party Services)',
     bullets: [
-      'Google Firebase (Authentication & Cloud Firestore): សម្រាប់ផ្ទៀងផ្ទាត់ការចូលប្រើ និងរក្សាទុកទិន្នន័យដោយមានច្បាប់សុវត្ថិភាពបែងចែកតាមគណនីនីមួយៗ។',
+      'Supabase (Google Authentication, PostgreSQL & Realtime): សម្រាប់ផ្ទៀងផ្ទាត់ការចូលប្រើ និងរក្សាទុកទិន្នន័យដោយមានច្បាប់សុវត្ថិភាព Row Level Security (RLS) បែងចែកតាមគណនីនីមួយៗ។',
       'Meta / Facebook Platform (OAuth, Graph API & Webhooks): សម្រាប់ភ្ជាប់ Page ទាញយកទិន្នន័យសន្ទនា និងផ្ញើសារឆ្លើយតបផ្លូវការ។',
       'Cloudinary: សម្រាប់ផ្ទុក និងចែកចាយឯកសារមេឌៀ (រូបភាព វីដេអូ សំឡេង) ដោយប្រើប្រព័ន្ធ Signed Upload ដែលមានសុវត្ថិភាព។',
     ],
@@ -65,7 +67,7 @@ const POLICY_SECTIONS = [
     title: 'សុវត្ថិភាព និងការរក្សាទុកទិន្នន័យ (Security & Data Retention)',
     content: [
       'រាល់ការបញ្ជូនទិន្នន័យទាំងអស់ត្រូវបានការពារតាមរយៈការអ៊ិនគ្រីប HTTPS/TLS។ កូនសោសម្ងាត់ (API Secrets និង Access Tokens) ត្រូវបានរក្សាទុកតែនៅផ្នែក Server ប៉ុណ្ណោះ ហើយមិនត្រូវបានបង្ហាញលើ Browser របស់អ្នកប្រើប្រាស់ទេ។',
-      'ទិន្នន័យរបស់គណនីនីមួយៗត្រូវបានការពារដាច់ដោយឡែកពីគ្នាតាមច្បាប់ Firestore Security Rules ដូច្នេះមានតែម្ចាស់គណនីដែលបានចូលប្រើត្រឹមត្រូវប៉ុណ្ណោះដែលអាចមើល ឬកែប្រែទិន្នន័យរបស់ខ្លួនបាន។',
+      'ទិន្នន័យរបស់គណនីនីមួយៗត្រូវបានការពារដាច់ដោយឡែកពីគ្នាតាមច្បាប់ PostgreSQL Row Level Security (RLS) ដូច្នេះមានតែម្ចាស់គណនីដែលបានចូលប្រើត្រឹមត្រូវប៉ុណ្ណោះដែលអាចមើល ឬកែប្រែទិន្នន័យរបស់ខ្លួនបាន។',
     ],
   },
   {
@@ -86,7 +88,12 @@ const POLICY_SECTIONS = [
   },
 ];
 
-export function PrivacyPolicyView({ onBack, backLabel }: PrivacyPolicyViewProps) {
+export function PrivacyPolicyView({
+  onBack,
+  backLabel,
+  onNavigateTerms,
+  onNavigateDataDeletion,
+}: PrivacyPolicyViewProps) {
   return (
     <div className="max-w-5xl mx-auto space-y-5">
       {/* Header / Creator Card */}
@@ -153,6 +160,29 @@ export function PrivacyPolicyView({ onBack, backLabel }: PrivacyPolicyViewProps)
             </div>
           </div>
         </div>
+
+        {(onNavigateTerms || onNavigateDataDeletion) && (
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-4 text-xs font-medium">
+            {onNavigateTerms && (
+              <button
+                type="button"
+                onClick={onNavigateTerms}
+                className="text-blue-700 hover:underline whitespace-nowrap"
+              >
+                Terms of Service (លក្ខខណ្ឌប្រើប្រាស់)
+              </button>
+            )}
+            {onNavigateDataDeletion && (
+              <button
+                type="button"
+                onClick={onNavigateDataDeletion}
+                className="text-rose-700 hover:underline whitespace-nowrap"
+              >
+                Data Deletion Instructions (គោលការណ៍លុបទិន្នន័យ)
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Policy Sections */}

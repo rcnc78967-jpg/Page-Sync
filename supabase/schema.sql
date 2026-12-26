@@ -502,3 +502,23 @@ grant select, insert, update, delete on table public.chat_bots to authenticated,
 grant select, insert, update, delete on table public.user_licenses to authenticated, service_role;
 grant select, insert, update, delete on table public.app_config to authenticated, service_role;
 
+-- ----------------------------------------------------------------------------
+-- 7. Meta Data Deletion Callback Log (Server/service_role only)
+-- ----------------------------------------------------------------------------
+
+create table if not exists public.data_deletion_requests (
+  confirmation_code text primary key check (confirmation_code ~ '^ppdel_[a-f0-9]{16,40}$'),
+  fb_user_id text not null default '' check (fb_user_id ~ '^[0-9]{0,64}$'),
+  status text not null check (status in ('completed', 'pending_manual')),
+  deleted_interactions integer not null default 0 check (deleted_interactions >= 0),
+  deleted_alerts integer not null default 0 check (deleted_alerts >= 0),
+  requested_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
+alter table public.data_deletion_requests enable row level security;
+
+revoke all on table public.data_deletion_requests from anon, authenticated;
+grant select, insert, update, delete on table public.data_deletion_requests to service_role;
+
+
