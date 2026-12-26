@@ -62,10 +62,12 @@ import {
 } from './supabaseAdmin.ts';
 import {
   enqueueAutoCommentJobs,
+  getAutoCommentDiagnostics,
   getOwnerTokenStatus,
   processDueCommentQueueJobs,
   retryFailedQueueJob,
   saveEncryptedPageTokens,
+  scanAndProcessRecentComments,
 } from './autoCommentEngine.ts';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
@@ -624,7 +626,18 @@ export function createApiApp() {
         if (signatureVerified) {
           const enqueued = await enqueueAutoCommentJobs(feedComments);
           if (enqueued.enqueuedCount > 0) {
-            await processDueCommentQueueJobs({ limit: 5 });
+            // Vercel freezes functions after returning 200; wait briefly for short delays (<= 4s) so Auto Reply fires immediately
+            const waitSec =
+              enqueued.minDelaySeconds !== null && enqueued.minDelaySeconds > 0
+                ? Math.min(enqueued.minDelaySeconds, 4)
+                : 0;
+            if (waitSec > 0) {
+              await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+            }
+            await processDueCommentQueueJobs({
+              limit: 5,
+              ignoreSchedule: enqueued.minDelaySeconds !== null && enqueued.minDelaySeconds <= 4,
+            });
           }
         } else {
           console.warn(
@@ -1745,11 +1758,55 @@ export function createApiApp() {
       res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
       return;
     }
+    const body = (req.body || {}) as { ignoreSchedule?: unknown };
     const result = await processDueCommentQueueJobs({
       ownerId: supabaseUser.uid,
-      limit: 10,
+      limit: 12,
+      ignoreSchedule: body.ignoreSchedule !== false,
     });
     res.json(result);
+  });
+
+  app.get('/api/auto-comment/diagnostics', async (req, res) => {
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    const checkMeta = req.query['checkMeta'] === '1' || req.query['checkMeta'] === 'true';
+    res.setHeader('Cache-Control', 'no-store');
+    const diagnostics = await getAutoCommentDiagnostics(supabaseUser.uid, { checkMeta });
+    res.json(diagnostics);
+  });
+
+  app.post('/api/auto-comment/scan-comments', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return;
+    }
+    try {
+      const body = (req.body || {}) as { limitPosts?: unknown; maxAgeHours?: unknown };
+      const limitPosts = typeof body.limitPosts === 'number' ? body.limitPosts : 5;
+      const maxAgeHours = typeof body.maxAgeHours === 'number' ? body.maxAgeHours : 48;
+      const result = await scanAndProcessRecentComments({
+        ownerId: supabaseUser.uid,
+        limitPosts,
+        maxAgeHours,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'មិនអាចស្កេន Comment ថ្មីៗពី Facebook Page បានទេ។',
+      });
+    }
   });
 
   app.post('/api/auto-comment/retry', async (req, res) => {

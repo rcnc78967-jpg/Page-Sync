@@ -5,6 +5,7 @@ import {
   Comment3D,
   Edit3D,
   Plus3D,
+  Search3D,
   Sync3D,
   Trash3D,
   Zap3D,
@@ -13,14 +14,17 @@ import {
   createAutoCommentRule,
   deleteAutoCommentRule,
   deleteCommentQueueItem,
+  fetchAutoCommentDiagnostics,
   fetchAutoCommentTokenStatus,
   retryCommentQueueItem,
+  scanRecentCommentsForAutoReply,
   subscribeAutoCommentRules,
   subscribeCommentReplyQueue,
   syncAutoCommentTokensAndWebhooks,
   toggleAutoCommentRuleActive,
   triggerProcessCommentQueue,
   updateAutoCommentRule,
+  type AutoCommentDiagnostics,
   type AutoCommentTokenStatus,
 } from '../lib/autoCommentService';
 import type {
@@ -61,7 +65,7 @@ const DEFAULT_DRAFT: RuleDraft = {
   postId: '',
   matchMode: 'all',
   keywordsText: 'តម្លៃ, price, inbox, សួរ',
-  delaySeconds: 5,
+  delaySeconds: 0,
   privateReplyEnabled: true,
   privateTemplatesText:
     'សួស្តីបង {{name}} អរគុណសម្រាប់ការ comment លើ {{page}}។ តើបងចង់សួរព័ត៌មានលម្អិតអំពីផលិតផលមួយណាដែរ?\nជំរាបសួរបង {{name}} ខាងយើងបានទទួល comment ហើយ។ សូមប្រាប់ខាងយើងពីម៉ូត ឬចំនួនដែលបងចាប់អារម្មណ៍។',
@@ -145,7 +149,11 @@ export function AutoCommentView({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [tokenStatus, setTokenStatus] = useState<AutoCommentTokenStatus | null>(null);
+  const [diagnostics, setDiagnostics] = useState<AutoCommentDiagnostics | null>(null);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
   const [syncingTokens, setSyncingTokens] = useState(false);
+  const [scanningComments, setScanningComments] = useState(false);
   const [processingQueue, setProcessingQueue] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: 'success' | 'error' | 'info'; text: string } | null>(
@@ -217,13 +225,17 @@ export function AutoCommentView({
       if (document.visibilityState !== 'visible' || processingQueue) return;
       const nowMs = Date.now();
       const hasDueJob = queueItems.some((item) => {
+        if (item.status === 'processing') {
+          const updMs = Date.parse(item.updatedAt);
+          return !Number.isNaN(updMs) && nowMs - updMs > 2 * 60 * 1000;
+        }
         if (item.status !== 'pending') return false;
         const runMs = Date.parse(item.nextRunAt);
         return Number.isNaN(runMs) || runMs <= nowMs;
       });
       if (!hasDueJob) return;
       setProcessingQueue(true);
-      void triggerProcessCommentQueue()
+      void triggerProcessCommentQueue({ ignoreSchedule: false })
         .catch(() => {
           // Silent background retry
         })
@@ -286,17 +298,81 @@ export function AutoCommentView({
     }
   };
 
+  const handleRunDiagnostics = async (checkMeta = true) => {
+    setShowDiagnostics(true);
+    setLoadingDiagnostics(true);
+    try {
+      const diag = await fetchAutoCommentDiagnostics(checkMeta);
+      setDiagnostics(diag);
+    } catch (err) {
+      setBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'មិនអាចពិនិត្យស្ថានភាពបានទេ។',
+      });
+    } finally {
+      setLoadingDiagnostics(false);
+    }
+  };
+
+  const handleScanRecentComments = async () => {
+    setScanningComments(true);
+    setBanner(null);
+    try {
+      const res = await scanRecentCommentsForAutoReply({ limitPosts: 5, maxAgeHours: 48 });
+      if (res.pagesScanned === 0) {
+        setBanner({
+          kind: 'error',
+          text:
+            res.lastError ||
+            'រកមិនឃើញ Page Token ទេ។ សូមចុច «ភ្ជាប់ Webhook Feed & Sync សិទ្ធិ» ជាមុនសិន។',
+        });
+      } else if (res.enqueuedCount === 0 && res.processed === 0) {
+        const selfHint =
+          res.skippedSelfCount > 0
+            ? ` (បានរំលង Comment របស់ Page ផ្ទាល់ចំនួន ${res.skippedSelfCount} — សូមសាក Comment ដោយប្រើគណនី Facebook ផ្ទាល់ខ្លួន)`
+            : '';
+        const errHint = res.lastError ? ` — កំហុស៖ ${res.lastError}` : '';
+        setBanner({
+          kind: res.errors.length > 0 ? 'error' : 'info',
+          text: `បានស្កេន ${res.postsScanned} Post (${res.pagesScanned} Page), រកឃើញ ${res.commentsFound} Comment, មិនមាន Comment ថ្មីត្រូវនឹងច្បាប់ទេ${selfHint}${errHint}។`,
+        });
+      } else {
+        const errHint = res.lastError ? ` | មូលហេតុ៖ ${res.lastError}` : '';
+        setBanner({
+          kind: res.failed > 0 && res.sent === 0 ? 'error' : res.failed > 0 ? 'info' : 'success',
+          text: `ស្កេន ${res.postsScanned} Post → ចាប់បាន ${res.enqueuedCount} Comment ថ្មី → ជោគជ័យ ${res.sent}, បានខ្លះ ${res.partial}, សាកម្ដងទៀត ${res.retried}, បរាជ័យ ${res.failed}${errHint}។`,
+        });
+        setSubTab('queue');
+      }
+    } catch (err) {
+      setBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'មិនអាចស្កេន Comment ថ្មីៗបានទេ។',
+      });
+    } finally {
+      setScanningComments(false);
+    }
+  };
+
   const handleProcessQueueNow = async () => {
     setProcessingQueue(true);
     setBanner(null);
     try {
-      const res = await triggerProcessCommentQueue();
+      const res = await triggerProcessCommentQueue({ ignoreSchedule: true });
       if (res.processed === 0) {
-        setBanner({ kind: 'info', text: 'មិនមាន Comment ដែលដល់ពេលផ្ញើក្នុង Queue ទេ។' });
-      } else {
+        const hint =
+          (tokenStatus?.tokenCount ?? 0) === 0
+            ? ' (មិនទាន់មាន Page Token ទេ — សូមចុច «ភ្ជាប់ Webhook Feed & Sync សិទ្ធិ» ជាមុនសិន)'
+            : ' — សាកចុច «ស្កេន Comment ថ្មីៗ & ផ្ញើ» ដើម្បីទាញ Comment ថ្មីពី Facebook។';
         setBanner({
-          kind: res.failed > 0 ? 'info' : 'success',
-          text: `បានដំណើរការ ${res.processed} Comment — ជោគជ័យ ${res.sent}, ខ្លះ ${res.partial}, រង់ចាំសាកម្ដងទៀត ${res.retried}, បរាជ័យ ${res.failed}។`,
+          kind: 'info',
+          text: `មិនមាន Comment រង់ចាំក្នុង Queue ទេ${hint}`,
+        });
+      } else {
+        const errHint = res.lastError ? ` | មូលហេតុ៖ ${res.lastError}` : '';
+        setBanner({
+          kind: res.failed > 0 && res.sent === 0 ? 'error' : res.failed > 0 ? 'info' : 'success',
+          text: `បានដំណើរការ ${res.processed} Comment — ជោគជ័យ ${res.sent}, ខ្លះ ${res.partial}, រង់ចាំសាកម្ដងទៀត ${res.retried}, បរាជ័យ ${res.failed}${errHint}។`,
         });
       }
     } catch (err) {
@@ -482,12 +558,31 @@ export function AutoCommentView({
             </button>
             <button
               type="button"
+              onClick={handleScanRecentComments}
+              disabled={scanningComments}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 transition-colors whitespace-nowrap"
+            >
+              <Search3D className="w-4 h-4" />
+              {scanningComments ? 'កំពុងស្កេន…' : 'ស្កេន Comment ថ្មីៗ & ផ្ញើ'}
+            </button>
+            <button
+              type="button"
               onClick={handleProcessQueueNow}
               disabled={processingQueue}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               <Zap3D className="w-4 h-4" />
               {processingQueue ? 'កំពុងផ្ញើ…' : 'ដំណើរការ Queue'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                showDiagnostics ? setShowDiagnostics(false) : void handleRunDiagnostics(true)
+              }
+              disabled={loadingDiagnostics}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap"
+            >
+              {loadingDiagnostics ? 'កំពុងពិនិត្យ…' : 'ពិនិត្យមូលហេតុ'}
             </button>
             <button
               type="button"
@@ -568,6 +663,96 @@ export function AutoCommentView({
             >
               <Close3D className="w-4 h-4" />
             </button>
+          </div>
+        )}
+
+        {showDiagnostics && (
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-bold text-slate-800">
+                ស្ថានភាពប្រព័ន្ធ Auto Comment (Realtime Diagnostics)
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleRunDiagnostics(true)}
+                  disabled={loadingDiagnostics}
+                  className="text-[11px] font-medium text-blue-700 hover:underline disabled:opacity-60"
+                >
+                  {loadingDiagnostics ? 'កំពុងពិនិត្យ…' : 'ពិនិត្យម្ដងទៀត'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDiagnostics(false)}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <Close3D className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {diagnostics ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  <div>
+                    {diagnostics.supabaseAdminConfigured ? '✅' : '❌'} SUPABASE_SERVICE_ROLE_KEY
+                  </div>
+                  <div>
+                    {diagnostics.encryptionKeyConfigured ? '✅' : '❌'} Token Encryption Key
+                  </div>
+                  <div>
+                    {diagnostics.webhookSecretConfigured ? '✅' : '❌'} FACEBOOK_APP_SECRET
+                  </div>
+                  <div>
+                    {diagnostics.tokenCount > 0 ? '✅' : '❌'} Page Tokens ({diagnostics.tokenCount})
+                  </div>
+                  <div>
+                    {diagnostics.activeRulesCount > 0 ? '✅' : '❌'} ច្បាប់សកម្ម (
+                    {diagnostics.activeRulesCount})
+                  </div>
+                  <div>
+                    {diagnostics.feedEventCount > 0 ? '✅' : '⚠️'} Webhook Feed ចូល (
+                    {diagnostics.feedEventCount})
+                  </div>
+                </div>
+
+                {diagnostics.lastSelfSkippedAt && (
+                  <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5">
+                    សម្គាល់៖ ប្រព័ន្ធបានទទួល Comment ពី <strong>Page ផ្ទាល់ខ្លួន</strong> នៅ{' '}
+                    {formatDateTime(diagnostics.lastSelfSkippedAt)} ហើយបានរំលងដើម្បីការពារ Loop។ សូមសាក Comment ដោយប្រើ <strong>គណនី Facebook ផ្ទាល់ខ្លួន</strong>!
+                  </div>
+                )}
+
+                {diagnostics.pages.length > 0 && (
+                  <div className="border-t border-slate-200 pt-2 space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-600">
+                      Webhook Subscriptions របស់ Page នីមួយៗ (ពី Meta ផ្ទាល់)៖
+                    </div>
+                    {diagnostics.pages.map((p) => (
+                      <div
+                        key={p.fbPageId}
+                        className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="font-medium text-slate-800">{p.pageName}</span>
+                        <span className="text-slate-600">
+                          {p.error
+                            ? `❌ ${p.error}`
+                            : `${p.hasFeed ? '✅ feed' : '❌ ខ្វះ feed'} • ${p.hasMessages ? '✅ messages' : '❌ ខ្វះ messages'}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {diagnostics.lastError && (
+                  <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-3 py-1.5 break-words">
+                    កំហុសចុងក្រោយ៖ {diagnostics.lastError}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-slate-500">កំពុងពិនិត្យស្ថានភាព…</div>
+            )}
           </div>
         )}
 

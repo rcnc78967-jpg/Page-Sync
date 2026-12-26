@@ -37,11 +37,25 @@ const globalHub = globalThis as typeof globalThis & {
   __pagepulseSseClients?: Map<string, SseClientEntry>;
   __pagepulseWebhookActivity?: Map<string, WebhookPageActivity>;
   __pagepulseRecentWebhookEvents?: Map<string, WebhookRealtimeEvent[]>;
+  __pagepulseFeedWebhookMeta?: { lastAtIso: string | null; count: number; lastSelfSkippedAtIso: string | null };
 };
 
 const sseClients = (globalHub.__pagepulseSseClients ??= new Map());
 const webhookActivityByPage = (globalHub.__pagepulseWebhookActivity ??= new Map());
 const recentWebhookEventsByPage = (globalHub.__pagepulseRecentWebhookEvents ??= new Map());
+const feedWebhookMeta = (globalHub.__pagepulseFeedWebhookMeta ??= {
+  lastAtIso: null,
+  count: 0,
+  lastSelfSkippedAtIso: null,
+});
+
+export function getFeedWebhookMeta(): {
+  lastAtIso: string | null;
+  count: number;
+  lastSelfSkippedAtIso: string | null;
+} {
+  return { ...feedWebhookMeta };
+}
 
 const MAX_RECENT_EVENTS_PER_PAGE = 50;
 const WEBHOOK_ACTIVE_WINDOW_MS = 15 * 60 * 1000;
@@ -395,7 +409,13 @@ export function processMetaFeedComments(payload: unknown): WebhookFeedCommentEve
       if (!commentId) continue;
 
       // Never auto-reply to the Page's own comments (prevents infinite loops!)
-      if (commenterId && commenterId === fbPageId) continue;
+      if (commenterId && commenterId === fbPageId) {
+        feedWebhookMeta.lastSelfSkippedAtIso = new Date().toISOString();
+        continue;
+      }
+
+      feedWebhookMeta.lastAtIso = new Date().toISOString();
+      feedWebhookMeta.count += 1;
 
       const postId = (v.post_id || '').trim();
       const parentId = (v.parent_id || '').trim();

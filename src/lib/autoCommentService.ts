@@ -345,15 +345,20 @@ export interface ProcessQueueResult {
   partial: number;
   retried: number;
   failed: number;
+  recovered: number;
+  waitingFutureCount: number;
+  lastError: string | null;
 }
 
-export async function triggerProcessCommentQueue(): Promise<ProcessQueueResult> {
+export async function triggerProcessCommentQueue(options?: {
+  ignoreSchedule?: boolean;
+}): Promise<ProcessQueueResult> {
   const headers = await getAuthHeaders();
   const resp = await fetch('/api/auto-comment/process-queue', {
     method: 'POST',
     headers,
     credentials: 'include',
-    body: JSON.stringify({}),
+    body: JSON.stringify({ ignoreSchedule: options?.ignoreSchedule !== false }),
   });
   const body = (await resp.json().catch(() => ({}))) as Partial<ProcessQueueResult> & {
     error?: string;
@@ -367,6 +372,111 @@ export async function triggerProcessCommentQueue(): Promise<ProcessQueueResult> 
     partial: body.partial ?? 0,
     retried: body.retried ?? 0,
     failed: body.failed ?? 0,
+    recovered: body.recovered ?? 0,
+    waitingFutureCount: body.waitingFutureCount ?? 0,
+    lastError: body.lastError ?? null,
+  };
+}
+
+export interface AutoCommentDiagnosticPage {
+  fbPageId: string;
+  pageName: string;
+  hasToken: boolean;
+  subscribedFields: string[];
+  hasMessages: boolean;
+  hasFeed: boolean;
+  error?: string;
+}
+
+export interface AutoCommentDiagnostics {
+  supabaseAdminConfigured: boolean;
+  encryptionKeyConfigured: boolean;
+  webhookSecretConfigured: boolean;
+  cronSecretConfigured: boolean;
+  tokenCount: number;
+  activeRulesCount: number;
+  pendingCount: number;
+  processingCount: number;
+  stuckProcessingCount: number;
+  failedCount: number;
+  lastError: string | null;
+  lastWebhookFeedAt: string | null;
+  feedEventCount: number;
+  lastSelfSkippedAt: string | null;
+  pages: AutoCommentDiagnosticPage[];
+}
+
+export async function fetchAutoCommentDiagnostics(
+  checkMeta = false,
+): Promise<AutoCommentDiagnostics> {
+  const headers = await getAuthHeaders();
+  const url = checkMeta
+    ? '/api/auto-comment/diagnostics?checkMeta=1'
+    : '/api/auto-comment/diagnostics';
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers,
+    credentials: 'include',
+  });
+  const body = (await resp.json().catch(() => ({}))) as Partial<AutoCommentDiagnostics> & {
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(body.error || 'មិនអាចពិនិត្យស្ថានភាព Auto Comment បានទេ។');
+  }
+  return body as AutoCommentDiagnostics;
+}
+
+export interface ScanCommentsResult {
+  pagesScanned: number;
+  postsScanned: number;
+  commentsFound: number;
+  skippedSelfCount: number;
+  enqueuedCount: number;
+  duplicateCount: number;
+  processed: number;
+  sent: number;
+  partial: number;
+  retried: number;
+  failed: number;
+  lastError: string | null;
+  errors: Array<{ pageName: string; message: string }>;
+}
+
+export async function scanRecentCommentsForAutoReply(options?: {
+  limitPosts?: number;
+  maxAgeHours?: number;
+}): Promise<ScanCommentsResult> {
+  const headers = await getAuthHeaders();
+  const resp = await fetch('/api/auto-comment/scan-comments', {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify({
+      limitPosts: options?.limitPosts ?? 5,
+      maxAgeHours: options?.maxAgeHours ?? 48,
+    }),
+  });
+  const body = (await resp.json().catch(() => ({}))) as Partial<ScanCommentsResult> & {
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(body.error || 'មិនអាចស្កេន Comment ថ្មីៗពី Page បានទេ។');
+  }
+  return {
+    pagesScanned: body.pagesScanned ?? 0,
+    postsScanned: body.postsScanned ?? 0,
+    commentsFound: body.commentsFound ?? 0,
+    skippedSelfCount: body.skippedSelfCount ?? 0,
+    enqueuedCount: body.enqueuedCount ?? 0,
+    duplicateCount: body.duplicateCount ?? 0,
+    processed: body.processed ?? 0,
+    sent: body.sent ?? 0,
+    partial: body.partial ?? 0,
+    retried: body.retried ?? 0,
+    failed: body.failed ?? 0,
+    lastError: body.lastError ?? null,
+    errors: Array.isArray(body.errors) ? body.errors : [],
   };
 }
 

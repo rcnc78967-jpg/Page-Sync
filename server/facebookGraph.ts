@@ -1933,6 +1933,19 @@ export async function subscribePageToAppWebhook(
   return { ok: false, feedSubscribed: false, error: code ? `(#${code}) ${msg}` : msg };
 }
 
+function formatGraphError(
+  status: number,
+  err?: { message?: string; code?: number; error_subcode?: number },
+  fallback = 'Meta Graph API error',
+): string {
+  const codePart = err?.code
+    ? err.error_subcode
+      ? `(#${err.code}/${err.error_subcode}) `
+      : `(#${err.code}) `
+    : '';
+  return `${codePart}${err?.message || `HTTP ${status} ${fallback}`}`;
+}
+
 export async function sendCommentPublicReply(params: {
   commentId: string;
   message: string;
@@ -1943,25 +1956,26 @@ export async function sendCommentPublicReply(params: {
   if (!cleanCommentId || !cleanMsg) {
     return { ok: false, error: 'Missing commentId or reply message' };
   }
-  const url = `${GRAPH_BASE}/${encodeURIComponent(cleanCommentId)}/comments`;
+  const url = `${GRAPH_BASE}/${encodeURIComponent(cleanCommentId)}/comments?${new URLSearchParams({
+    access_token: params.pageAccessToken,
+  }).toString()}`;
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       message: cleanMsg,
-      access_token: params.pageAccessToken,
     }).toString(),
     signal: AbortSignal.timeout(10000),
   });
   const data = (await resp.json().catch(() => ({}))) as {
     id?: string;
-    error?: { message?: string; code?: number };
+    error?: { message?: string; code?: number; error_subcode?: number };
   };
   if (!resp.ok || data.error) {
     return {
       ok: false,
       code: data.error?.code,
-      error: data.error?.message || `HTTP ${resp.status} sending public comment reply`,
+      error: formatGraphError(resp.status, data.error, 'sending public comment reply'),
     };
   }
   return { ok: true, id: data.id };
@@ -1979,29 +1993,218 @@ export async function sendCommentPrivateReply(params: {
   if (!NUMERIC_ID_REGEX.test(cleanPageId) || !cleanCommentId || !cleanMsg) {
     return { ok: false, error: 'Missing fbPageId, commentId, or message' };
   }
-  const url = `${GRAPH_BASE}/${encodeURIComponent(cleanPageId)}/messages`;
+  const url = `${GRAPH_BASE}/${encodeURIComponent(cleanPageId)}/messages?${new URLSearchParams({
+    access_token: params.pageAccessToken,
+  }).toString()}`;
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       recipient: { comment_id: cleanCommentId },
       message: { text: cleanMsg },
-      access_token: params.pageAccessToken,
     }),
     signal: AbortSignal.timeout(10000),
   });
   const data = (await resp.json().catch(() => ({}))) as {
     message_id?: string;
-    error?: { message?: string; code?: number };
+    error?: { message?: string; code?: number; error_subcode?: number };
+  };
+  if (resp.ok && !data.error) {
+    return { ok: true, id: data.message_id };
+  }
+
+  // Fallback to /{comment_id}/private_replies only if Meta returns parameter/unsupported error (code 100)
+  if (data.error?.code === 100) {
+    const fallbackUrl = `${GRAPH_BASE}/${encodeURIComponent(cleanCommentId)}/private_replies?${new URLSearchParams({
+      access_token: params.pageAccessToken,
+    }).toString()}`;
+    const fbResp = await fetch(fallbackUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ message: cleanMsg }).toString(),
+      signal: AbortSignal.timeout(10000),
+    });
+    const fbData = (await fbResp.json().catch(() => ({}))) as {
+      id?: string;
+      error?: { message?: string; code?: number; error_subcode?: number };
+    };
+    if (fbResp.ok && !fbData.error) {
+      return { ok: true, id: fbData.id };
+    }
+    return {
+      ok: false,
+      code: fbData.error?.code ?? data.error?.code,
+      error: formatGraphError(
+        fbResp.status,
+        fbData.error ?? data.error,
+        'sending private reply',
+      ),
+    };
+  }
+
+  return {
+    ok: false,
+    code: data.error?.code,
+    error: formatGraphError(resp.status, data.error, 'sending private reply'),
+  };
+}
+
+export interface ScannedCommentResult {
+  fbPageId: string;
+  commentId: string;
+  postId: string;
+  parentId: string;
+  commenterId: string;
+  commenterName: string;
+  message: string;
+  occurredAt: string;
+  permalinkUrl: string;
+}
+
+export async function fetchRecentPagePostComments(params: {
+  fbPageId: string;
+  pageAccessToken: string;
+  limitPosts?: number;
+  maxAgeHours?: number;
+}): Promise<{
+  postsScanned: number;
+  comments: ScannedCommentResult[];
+  skippedSelfCount: number;
+  error?: string;
+}> {
+  const { fbPageId, pageAccessToken } = params;
+  const limitPosts = Math.max(1, Math.min(10, params.limitPosts ?? 5));
+  const maxAgeMs = Math.max(1, Math.min(168, params.maxAgeHours ?? 48)) * 60 * 60 * 1000;
+  const cutoffMs = Date.now() - maxAgeMs;
+
+  if (!NUMERIC_ID_REGEX.test(fbPageId)) {
+    return { postsScanned: 0, comments: [], skippedSelfCount: 0, error: 'Invalid fbPageId' };
+  }
+
+  const fields = `id,permalink_url,created_time,comments.order(reverse_chronological).limit(20){id,from,message,created_time,parent{id}}`;
+  const endpoints = ['posts', 'feed'];
+  let lastError = '';
+
+  for (const edge of endpoints) {
+    const url = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/${edge}?${new URLSearchParams({
+      fields,
+      limit: String(limitPosts),
+      access_token: pageAccessToken,
+    }).toString()}`;
+
+    const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const data = (await resp.json().catch(() => ({}))) as {
+      data?: Array<{
+        id?: string;
+        permalink_url?: string;
+        comments?: {
+          data?: Array<{
+            id?: string;
+            message?: string;
+            created_time?: string;
+            from?: { id?: string; name?: string };
+            parent?: { id?: string };
+          }>;
+        };
+      }>;
+      error?: { message?: string; code?: number; error_subcode?: number };
+    };
+
+    if (!resp.ok || data.error) {
+      lastError = formatGraphError(resp.status, data.error, `fetching ${edge} comments`);
+      continue;
+    }
+
+    const posts = Array.isArray(data.data) ? data.data : [];
+    const comments: ScannedCommentResult[] = [];
+    let skippedSelfCount = 0;
+
+    for (const post of posts) {
+      const postId = (post.id || '').trim();
+      const permalinkUrl = (post.permalink_url || '').trim().slice(0, 300);
+      const rawComments = Array.isArray(post.comments?.data) ? post.comments!.data : [];
+      for (const c of rawComments) {
+        const commentId = (c.id || '').trim();
+        if (!commentId) continue;
+        const commenterId = (c.from?.id || '').trim();
+        if (commenterId && commenterId === fbPageId) {
+          skippedSelfCount += 1;
+          continue;
+        }
+        const createdMs = c.created_time ? Date.parse(c.created_time) : Date.now();
+        if (!Number.isNaN(createdMs) && createdMs < cutoffMs) continue;
+
+        comments.push({
+          fbPageId,
+          commentId,
+          postId,
+          parentId: (c.parent?.id || '').trim(),
+          commenterId,
+          commenterName: (c.from?.name || '').trim().slice(0, 120) || 'អតិថិជន Facebook',
+          message: (c.message || '').trim().slice(0, 500),
+          occurredAt: Number.isNaN(createdMs)
+            ? new Date().toISOString()
+            : new Date(createdMs).toISOString(),
+          permalinkUrl,
+        });
+      }
+    }
+
+    return { postsScanned: posts.length, comments, skippedSelfCount };
+  }
+
+  return { postsScanned: 0, comments: [], skippedSelfCount: 0, error: lastError };
+}
+
+export async function inspectPageWebhookFields(
+  fbPageId: string,
+  pageAccessToken: string,
+): Promise<{
+  ok: boolean;
+  subscribedFields: string[];
+  hasMessages: boolean;
+  hasFeed: boolean;
+  error?: string;
+}> {
+  if (!NUMERIC_ID_REGEX.test(fbPageId)) {
+    return {
+      ok: false,
+      subscribedFields: [],
+      hasMessages: false,
+      hasFeed: false,
+      error: 'Invalid fbPageId',
+    };
+  }
+  const url = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/subscribed_apps?${new URLSearchParams({
+    access_token: pageAccessToken,
+  }).toString()}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  const data = (await resp.json().catch(() => ({}))) as {
+    data?: Array<{ subscribed_fields?: string[] }>;
+    error?: { message?: string; code?: number; error_subcode?: number };
   };
   if (!resp.ok || data.error) {
     return {
       ok: false,
-      code: data.error?.code,
-      error: data.error?.message || `HTTP ${resp.status} sending private reply`,
+      subscribedFields: [],
+      hasMessages: false,
+      hasFeed: false,
+      error: formatGraphError(resp.status, data.error, 'checking subscribed_apps'),
     };
   }
-  return { ok: true, id: data.message_id };
+  const fieldsSet = new Set<string>();
+  for (const app of Array.isArray(data.data) ? data.data : []) {
+    for (const f of Array.isArray(app.subscribed_fields) ? app.subscribed_fields : []) {
+      fieldsSet.add(String(f));
+    }
+  }
+  const subscribedFields = Array.from(fieldsSet);
+  return {
+    ok: true,
+    subscribedFields,
+    hasMessages: fieldsSet.has('messages'),
+    hasFeed: fieldsSet.has('feed'),
+  };
 }
 
 export async function sendMessengerSenderAction(params: {

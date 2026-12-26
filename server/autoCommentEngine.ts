@@ -1,16 +1,19 @@
 import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  fetchRecentPagePostComments,
+  inspectPageWebhookFields,
   sendCommentPrivateReply,
   sendCommentPublicReply,
 } from './facebookGraph.ts';
 import type { ManagedFacebookPageSecret } from './oauthHelpers.ts';
-import type { WebhookFeedCommentEvent } from './realtimeHub.ts';
-import { getSupabaseAdmin } from './supabaseAdmin.ts';
+import { getFeedWebhookMeta, type WebhookFeedCommentEvent } from './realtimeHub.ts';
+import { getSupabaseAdmin, isSupabaseAdminConfigured } from './supabaseAdmin.ts';
 
 const NUMERIC_ID_REGEX = /^[0-9]+$/;
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const QUEUE_PACING_MS = 1200;
+const STUCK_PROCESSING_MS = 2 * 60 * 1000;
 
 interface AutoCommentRuleRow {
   id: string;
@@ -329,14 +332,30 @@ function ruleMatchesComment(
 
 export async function enqueueAutoCommentJobs(
   comments: WebhookFeedCommentEvent[],
-): Promise<{ enqueuedCount: number; skippedCount: number }> {
+  options?: { immediate?: boolean },
+): Promise<{
+  enqueuedCount: number;
+  skippedCount: number;
+  duplicateCount: number;
+  minDelaySeconds: number | null;
+  skipReasons: string[];
+}> {
   const admin = getSupabaseAdmin();
   if (!admin || comments.length === 0) {
-    return { enqueuedCount: 0, skippedCount: 0 };
+    return {
+      enqueuedCount: 0,
+      skippedCount: 0,
+      duplicateCount: 0,
+      minDelaySeconds: null,
+      skipReasons: [],
+    };
   }
 
   let enqueuedCount = 0;
   let skippedCount = 0;
+  let duplicateCount = 0;
+  let minDelaySeconds: number | null = null;
+  const skipReasonSet = new Set<string>();
 
   for (const comment of comments) {
     if (!NUMERIC_ID_REGEX.test(comment.fbPageId) || !comment.commentId) {
@@ -354,6 +373,7 @@ export async function enqueueAutoCommentJobs(
 
       if (!tokenRow || typeof tokenRow['owner_id'] !== 'string') {
         skippedCount += 1;
+        skipReasonSet.add('missing_page_token');
         continue;
       }
 
@@ -370,6 +390,7 @@ export async function enqueueAutoCommentJobs(
 
       if (rulesErr || !rulesData || rulesData.length === 0) {
         skippedCount += 1;
+        skipReasonSet.add('no_active_rule');
         continue;
       }
 
@@ -387,6 +408,7 @@ export async function enqueueAutoCommentJobs(
       const matchedRule = sortedRules.find((r) => ruleMatchesComment(r, comment));
       if (!matchedRule) {
         skippedCount += 1;
+        skipReasonSet.add('no_keyword_or_post_match');
         continue;
       }
 
@@ -415,7 +437,9 @@ export async function enqueueAutoCommentJobs(
         continue;
       }
 
-      const delaySec = Math.max(0, Math.min(300, Number(matchedRule.delay_seconds) || 0));
+      const delaySec = options?.immediate
+        ? 0
+        : Math.max(0, Math.min(300, Number(matchedRule.delay_seconds) || 0));
       const nextRunAt = new Date(Date.now() + delaySec * 1000).toISOString();
       const queueId = buildQueueId(comment.fbPageId, comment.commentId);
 
@@ -454,12 +478,16 @@ export async function enqueueAutoCommentJobs(
       if (insertErr) {
         console.error('[autoComment] Failed to enqueue job:', insertErr.message);
         skippedCount += 1;
+        skipReasonSet.add('db_insert_error');
         continue;
       }
 
       if (Array.isArray(insertedRows) && insertedRows.length > 0) {
         enqueuedCount += 1;
+        minDelaySeconds =
+          minDelaySeconds === null ? delaySec : Math.min(minDelaySeconds, delaySec);
       } else {
+        duplicateCount += 1;
         skippedCount += 1;
       }
     } catch (err) {
@@ -471,7 +499,13 @@ export async function enqueueAutoCommentJobs(
     }
   }
 
-  return { enqueuedCount, skippedCount };
+  return {
+    enqueuedCount,
+    skippedCount,
+    duplicateCount,
+    minDelaySeconds,
+    skipReasons: Array.from(skipReasonSet),
+  };
 }
 
 async function incrementRuleTriggeredCount(
@@ -617,21 +651,59 @@ async function executeQueueJob(
   return finalStatus;
 }
 
+async function recoverStuckProcessingJobs(
+  admin: SupabaseClient,
+  ownerId?: string,
+): Promise<number> {
+  const cutoffIso = new Date(Date.now() - STUCK_PROCESSING_MS).toISOString();
+  try {
+    let query = admin
+      .from('comment_reply_queue')
+      .update({
+        status: 'pending',
+        error_message: 'បានស្តារពីស្ថានភាព processing ជាប់គាំងដោយស្វ័យប្រវត្តិ។',
+      })
+      .eq('status', 'processing')
+      .lt('updated_at', cutoffIso);
+    if (ownerId) {
+      query = query.eq('owner_id', ownerId);
+    }
+    const { data } = await query.select('id');
+    return Array.isArray(data) ? data.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function processDueCommentQueueJobs(options?: {
   ownerId?: string;
   limit?: number;
+  ignoreSchedule?: boolean;
 }): Promise<{
   processed: number;
   sent: number;
   partial: number;
   retried: number;
   failed: number;
+  recovered: number;
+  waitingFutureCount: number;
+  lastError: string | null;
 }> {
   const admin = getSupabaseAdmin();
   if (!admin) {
-    return { processed: 0, sent: 0, partial: 0, retried: 0, failed: 0 };
+    return {
+      processed: 0,
+      sent: 0,
+      partial: 0,
+      retried: 0,
+      failed: 0,
+      recovered: 0,
+      waitingFutureCount: 0,
+      lastError: 'មិនទាន់បានកំណត់ SUPABASE_SERVICE_ROLE_KEY នៅលើ Server ទេ។',
+    };
   }
 
+  const recovered = await recoverStuckProcessingJobs(admin, options?.ownerId);
   const limit = Math.max(1, Math.min(20, options?.limit ?? 8));
   const nowIso = new Date().toISOString();
 
@@ -639,17 +711,54 @@ export async function processDueCommentQueueJobs(options?: {
     .from('comment_reply_queue')
     .select('*')
     .eq('status', 'pending')
-    .lte('next_run_at', nowIso)
     .order('next_run_at', { ascending: true })
     .limit(limit);
+
+  if (!options?.ignoreSchedule) {
+    query = query.lte('next_run_at', nowIso);
+  }
 
   if (options?.ownerId) {
     query = query.eq('owner_id', options.ownerId);
   }
 
   const { data: dueRows, error } = await query;
-  if (error || !dueRows || dueRows.length === 0) {
-    return { processed: 0, sent: 0, partial: 0, retried: 0, failed: 0 };
+  if (error) {
+    return {
+      processed: 0,
+      sent: 0,
+      partial: 0,
+      retried: 0,
+      failed: 0,
+      recovered,
+      waitingFutureCount: 0,
+      lastError: error.message,
+    };
+  }
+
+  if (!dueRows || dueRows.length === 0) {
+    let waitingFutureCount = 0;
+    if (!options?.ignoreSchedule) {
+      let countQuery = admin
+        .from('comment_reply_queue')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pending');
+      if (options?.ownerId) {
+        countQuery = countQuery.eq('owner_id', options.ownerId);
+      }
+      const { count } = await countQuery;
+      waitingFutureCount = count ?? 0;
+    }
+    return {
+      processed: 0,
+      sent: 0,
+      partial: 0,
+      retried: 0,
+      failed: 0,
+      recovered,
+      waitingFutureCount,
+      lastError: null,
+    };
   }
 
   let processed = 0;
@@ -657,6 +766,7 @@ export async function processDueCommentQueueJobs(options?: {
   let partial = 0;
   let retried = 0;
   let failed = 0;
+  let lastError: string | null = null;
 
   for (let i = 0; i < dueRows.length; i += 1) {
     const candidate = dueRows[i] as QueueRow;
@@ -681,13 +791,37 @@ export async function processDueCommentQueueJobs(options?: {
 
     const result = await executeQueueJob(admin, claimed as QueueRow);
     processed += 1;
-    if (result === 'sent') sent += 1;
-    else if (result === 'partial') partial += 1;
-    else if (result === 'retried') retried += 1;
-    else failed += 1;
+    if (result === 'sent') {
+      sent += 1;
+    } else if (result === 'partial') {
+      partial += 1;
+    } else if (result === 'retried') {
+      retried += 1;
+    } else {
+      failed += 1;
+    }
+
+    if (result !== 'sent') {
+      const { data: refreshed } = await admin
+        .from('comment_reply_queue')
+        .select('error_message')
+        .eq('id', candidate.id)
+        .maybeSingle();
+      const msg = typeof refreshed?.['error_message'] === 'string' ? refreshed['error_message'] : '';
+      if (msg) lastError = msg;
+    }
   }
 
-  return { processed, sent, partial, retried, failed };
+  return {
+    processed,
+    sent,
+    partial,
+    retried,
+    failed,
+    recovered,
+    waitingFutureCount: 0,
+    lastError,
+  };
 }
 
 export async function retryFailedQueueJob(
@@ -712,7 +846,7 @@ export async function retryFailedQueueJob(
     })
     .eq('id', queueId)
     .eq('owner_id', ownerId)
-    .in('status', ['failed', 'partial', 'pending'])
+    .in('status', ['failed', 'partial', 'pending', 'processing'])
     .select('*')
     .maybeSingle();
 
@@ -722,4 +856,265 @@ export async function retryFailedQueueJob(
 
   const result = await executeQueueJob(admin, claimed as QueueRow);
   return { ok: true, status: result };
+}
+
+export interface AutoCommentDiagnosticPage {
+  fbPageId: string;
+  pageName: string;
+  hasToken: boolean;
+  subscribedFields: string[];
+  hasMessages: boolean;
+  hasFeed: boolean;
+  error?: string;
+}
+
+export interface AutoCommentDiagnostics {
+  supabaseAdminConfigured: boolean;
+  encryptionKeyConfigured: boolean;
+  webhookSecretConfigured: boolean;
+  cronSecretConfigured: boolean;
+  tokenCount: number;
+  activeRulesCount: number;
+  pendingCount: number;
+  processingCount: number;
+  stuckProcessingCount: number;
+  failedCount: number;
+  lastError: string | null;
+  lastWebhookFeedAt: string | null;
+  feedEventCount: number;
+  lastSelfSkippedAt: string | null;
+  pages: AutoCommentDiagnosticPage[];
+}
+
+export async function getAutoCommentDiagnostics(
+  ownerId: string,
+  options?: { checkMeta?: boolean },
+): Promise<AutoCommentDiagnostics> {
+  const admin = getSupabaseAdmin();
+  const webhookMeta = getFeedWebhookMeta();
+  const base: AutoCommentDiagnostics = {
+    supabaseAdminConfigured: isSupabaseAdminConfigured(),
+    encryptionKeyConfigured: getTokenEncryptionKey() !== null,
+    webhookSecretConfigured: Boolean((process.env['FACEBOOK_APP_SECRET'] || '').trim()),
+    cronSecretConfigured: Boolean((process.env['CRON_SECRET'] || '').trim()),
+    tokenCount: 0,
+    activeRulesCount: 0,
+    pendingCount: 0,
+    processingCount: 0,
+    stuckProcessingCount: 0,
+    failedCount: 0,
+    lastError: null,
+    lastWebhookFeedAt: webhookMeta.lastAtIso,
+    feedEventCount: webhookMeta.count,
+    lastSelfSkippedAt: webhookMeta.lastSelfSkippedAtIso,
+    pages: [],
+  };
+
+  if (!admin) return base;
+
+  const [tokensRes, rulesRes, queueRes] = await Promise.all([
+    admin
+      .from('page_tokens')
+      .select('fb_page_id, page_name, encrypted_token, token_iv, token_tag')
+      .eq('owner_id', ownerId),
+    admin
+      .from('auto_comment_rules')
+      .select('id', { count: 'exact', head: true })
+      .eq('owner_id', ownerId)
+      .eq('is_active', true),
+    admin
+      .from('comment_reply_queue')
+      .select('status, updated_at, error_message')
+      .eq('owner_id', ownerId)
+      .order('created_at', { ascending: false })
+      .limit(100),
+  ]);
+
+  const tokenRows = (tokensRes.data || []) as PageTokenRow[];
+  base.tokenCount = tokenRows.length;
+  base.activeRulesCount = rulesRes.count ?? 0;
+
+  const cutoffMs = Date.now() - STUCK_PROCESSING_MS;
+  for (const row of (queueRes.data || []) as Array<{
+    status?: string;
+    updated_at?: string;
+    error_message?: string;
+  }>) {
+    if (row.status === 'pending') base.pendingCount += 1;
+    else if (row.status === 'processing') {
+      base.processingCount += 1;
+      const updMs = row.updated_at ? Date.parse(row.updated_at) : 0;
+      if (!Number.isNaN(updMs) && updMs < cutoffMs) {
+        base.stuckProcessingCount += 1;
+      }
+    } else if (row.status === 'failed') {
+      base.failedCount += 1;
+    }
+    if (!base.lastError && row.error_message && row.error_message.trim()) {
+      base.lastError = row.error_message.trim();
+    }
+  }
+
+  for (const t of tokenRows.slice(0, 12)) {
+    if (!options?.checkMeta) {
+      base.pages.push({
+        fbPageId: t.fb_page_id,
+        pageName: t.page_name || 'Facebook Page',
+        hasToken: true,
+        subscribedFields: [],
+        hasMessages: false,
+        hasFeed: false,
+      });
+      continue;
+    }
+
+    try {
+      const token = decryptToken(t.encrypted_token, t.token_iv, t.token_tag);
+      const inspected = await inspectPageWebhookFields(t.fb_page_id, token);
+      base.pages.push({
+        fbPageId: t.fb_page_id,
+        pageName: t.page_name || 'Facebook Page',
+        hasToken: true,
+        subscribedFields: inspected.subscribedFields,
+        hasMessages: inspected.hasMessages,
+        hasFeed: inspected.hasFeed,
+        ...(inspected.error ? { error: inspected.error } : {}),
+      });
+    } catch {
+      base.pages.push({
+        fbPageId: t.fb_page_id,
+        pageName: t.page_name || 'Facebook Page',
+        hasToken: true,
+        subscribedFields: [],
+        hasMessages: false,
+        hasFeed: false,
+        error: 'Decrypt token failed',
+      });
+    }
+  }
+
+  return base;
+}
+
+export async function scanAndProcessRecentComments(params: {
+  ownerId: string;
+  limitPosts?: number;
+  maxAgeHours?: number;
+}): Promise<{
+  pagesScanned: number;
+  postsScanned: number;
+  commentsFound: number;
+  skippedSelfCount: number;
+  enqueuedCount: number;
+  duplicateCount: number;
+  processed: number;
+  sent: number;
+  partial: number;
+  retried: number;
+  failed: number;
+  lastError: string | null;
+  errors: Array<{ pageName: string; message: string }>;
+}> {
+  const admin = getSupabaseAdmin();
+  if (!admin) {
+    return {
+      pagesScanned: 0,
+      postsScanned: 0,
+      commentsFound: 0,
+      skippedSelfCount: 0,
+      enqueuedCount: 0,
+      duplicateCount: 0,
+      processed: 0,
+      sent: 0,
+      partial: 0,
+      retried: 0,
+      failed: 0,
+      lastError: 'មិនទាន់បានកំណត់ SUPABASE_SERVICE_ROLE_KEY នៅលើ Server ទេ។',
+      errors: [],
+    };
+  }
+
+  const { data: tokenRows, error: tokErr } = await admin
+    .from('page_tokens')
+    .select('fb_page_id, owner_id, page_id, page_name, encrypted_token, token_iv, token_tag')
+    .eq('owner_id', params.ownerId)
+    .limit(15);
+
+  if (tokErr) {
+    throw new Error(tokErr.message);
+  }
+
+  const tokens = (tokenRows || []) as PageTokenRow[];
+  if (tokens.length === 0) {
+    return {
+      pagesScanned: 0,
+      postsScanned: 0,
+      commentsFound: 0,
+      skippedSelfCount: 0,
+      enqueuedCount: 0,
+      duplicateCount: 0,
+      processed: 0,
+      sent: 0,
+      partial: 0,
+      retried: 0,
+      failed: 0,
+      lastError: 'រកមិនឃើញ Page Token ទេ។ សូមចុច «ភ្ជាប់ Webhook Feed & Sync សិទ្ធិ» ជាមុនសិន។',
+      errors: [],
+    };
+  }
+
+  let postsScanned = 0;
+  let commentsFound = 0;
+  let skippedSelfCount = 0;
+  const collected: WebhookFeedCommentEvent[] = [];
+  const errors: Array<{ pageName: string; message: string }> = [];
+
+  for (const t of tokens) {
+    try {
+      const pageAccessToken = decryptToken(t.encrypted_token, t.token_iv, t.token_tag);
+      const scanRes = await fetchRecentPagePostComments({
+        fbPageId: t.fb_page_id,
+        pageAccessToken,
+        limitPosts: params.limitPosts ?? 5,
+        maxAgeHours: params.maxAgeHours ?? 48,
+      });
+      postsScanned += scanRes.postsScanned;
+      skippedSelfCount += scanRes.skippedSelfCount;
+      commentsFound += scanRes.comments.length;
+      if (scanRes.error) {
+        errors.push({ pageName: t.page_name || t.fb_page_id, message: scanRes.error });
+      }
+      for (const c of scanRes.comments) {
+        collected.push(c);
+      }
+    } catch (err) {
+      errors.push({
+        pageName: t.page_name || t.fb_page_id,
+        message: err instanceof Error ? err.message : 'Scan failed',
+      });
+    }
+  }
+
+  const enqueued = await enqueueAutoCommentJobs(collected, { immediate: true });
+  const runRes = await processDueCommentQueueJobs({
+    ownerId: params.ownerId,
+    limit: 12,
+    ignoreSchedule: true,
+  });
+
+  return {
+    pagesScanned: tokens.length,
+    postsScanned,
+    commentsFound,
+    skippedSelfCount,
+    enqueuedCount: enqueued.enqueuedCount,
+    duplicateCount: enqueued.duplicateCount,
+    processed: runRes.processed,
+    sent: runRes.sent,
+    partial: runRes.partial,
+    retried: runRes.retried,
+    failed: runRes.failed,
+    lastError: runRes.lastError || (errors[0]?.message ?? null),
+    errors,
+  };
 }
