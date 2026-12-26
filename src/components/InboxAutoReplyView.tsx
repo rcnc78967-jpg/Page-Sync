@@ -6,7 +6,6 @@ import {
   Edit3D,
   Plus3D,
   Trash3D,
-  Zap3D,
 } from './Icons3D';
 import {
   fetchAutoCommentTokenStatus,
@@ -273,36 +272,6 @@ export function InboxAutoReplyView({
     return { activeRules, pending, sent, failed };
   }, [rules, queueItems]);
 
-  const handleProcessQueueNow = async () => {
-    setProcessingQueue(true);
-    setBanner(null);
-    try {
-      const res = await triggerProcessInboxReplyQueue({ ignoreSchedule: true });
-      if (res.processed === 0) {
-        const hint =
-          (tokenStatus?.tokenCount ?? 0) === 0
-            ? ' (មិនទាន់មាន Page Token ទេ — សូមទៅ Auto Comment ដើម្បី Sync សិទ្ធិ Page ជាមុនសិន)'
-            : ' — នៅពេលអតិថិជនផ្ញើសារចូល Messenger ប្រព័ន្ធនឹងឆ្លើយតបស្វ័យប្រវត្តិ។';
-        setBanner({
-          kind: 'info',
-          text: `មិនមានសារ Inbox រង់ចាំក្នុង Queue ទេ${hint}`,
-        });
-      } else {
-        const errHint = res.lastError ? ` | មូលហេតុ៖ ${res.lastError}` : '';
-        setBanner({
-          kind: res.failed > 0 && res.sent === 0 ? 'error' : res.failed > 0 ? 'info' : 'success',
-          text: `បានដំណើរការ ${res.processed} សារ — ជោគជ័យ ${res.sent}, ខ្លះ ${res.partial}, រង់ចាំសាកម្ដងទៀត ${res.retried}, បរាជ័យ ${res.failed}${errHint}។`,
-        });
-      }
-    } catch (err) {
-      setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'មិនអាចដំណើរការ Queue បានទេ។',
-      });
-    } finally {
-      setProcessingQueue(false);
-    }
-  };
 
   const handleRetryItem = async (queueId: string) => {
     setRetryingId(queueId);
@@ -457,15 +426,7 @@ export function InboxAutoReplyView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleProcessQueueNow}
-              disabled={processingQueue}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap"
-            >
-              <Zap3D className="w-4 h-4" />
-              {processingQueue ? 'កំពុងផ្ញើ…' : 'ដំណើរការ Queue'}
-            </button>
+
             <button
               type="button"
               onClick={openCreateModal}

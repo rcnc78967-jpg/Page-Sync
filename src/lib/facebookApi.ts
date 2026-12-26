@@ -1,3 +1,5 @@
+import { getSupabaseAccessToken } from './supabase';
+
 export interface FacebookAuthStatus {
   configured: boolean;
   connected: boolean;
@@ -375,10 +377,15 @@ export async function subscribeFacebookWebhooks(fbPageIds?: string[]): Promise<{
   failedCount: number;
   errors: Array<{ fbPageId: string; message: string }>;
 }> {
+  const token = await getSupabaseAccessToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   const resp = await fetch('/api/facebook/webhook/subscribe', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(fbPageIds ? { fbPageIds } : {}),
   });
   const body = await safeReadJson<{

@@ -331,6 +331,7 @@ function WorkspaceShell() {
   const liveTickInFlightRef = useRef<boolean>(false);
   const liveRecommendedIntervalMsRef = useRef<number>(LIVE_SYNC_INTERVAL_MS);
   const webhookActiveRef = useRef<boolean>(false);
+  const autoSubscribedFbKeyRef = useRef<string>('');
   const initialAutoSyncCompleteRef = useRef<boolean>(false);
   const initialAutoSyncInFlightRef = useRef<boolean>(false);
   const pendingInitialPageIdsRef = useRef<Set<string>>(new Set());
@@ -864,6 +865,27 @@ function WorkspaceShell() {
     if (!authReady || !uid) return;
     void refreshFacebookStatus();
   }, [authReady, uid, refreshFacebookStatus]);
+
+  // Automatically subscribe Webhook (messages + feed) & sync encrypted page_tokens
+  // whenever Facebook is connected and active pages load/change — zero manual clicks needed.
+  useEffect(() => {
+    if (!authReady || !uid || !fbStatus?.connected || !pagesLoaded) {
+      if (!fbStatus?.connected) autoSubscribedFbKeyRef.current = '';
+      return;
+    }
+    const activeFbIds = pages
+      .filter((p) => p.isActive && Boolean(p.fbPageId))
+      .map((p) => p.fbPageId)
+      .sort();
+    if (activeFbIds.length === 0) return;
+    const key = `${uid}:${activeFbIds.join(',')}`;
+    if (autoSubscribedFbKeyRef.current === key) return;
+    autoSubscribedFbKeyRef.current = key;
+    void subscribeFacebookWebhooks(activeFbIds).catch(() => {
+      // Allow retry on next reload if network failed transiently
+      autoSubscribedFbKeyRef.current = '';
+    });
+  }, [authReady, uid, fbStatus?.connected, pagesLoaded, pages]);
 
   const runSyncForPages = useCallback(
     async (
