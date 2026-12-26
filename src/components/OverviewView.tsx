@@ -6,8 +6,6 @@ import {
   Chat3D,
   Clock3D,
   Dashboard3D,
-  Database3D,
-  FolderPlus3D,
   Link3D,
   LivePulse3D,
   Reports3D,
@@ -82,7 +80,6 @@ export function OverviewView({
   interactions,
   missedAlerts,
   loading,
-  seeding,
   fbConnected,
   syncing,
   liveSyncEnabled,
@@ -92,8 +89,6 @@ export function OverviewView({
   onSyncNow,
   onToggleLiveSync,
   onAutoSyncRange,
-  onSeedSample,
-  onOpenNewPage,
   onNavigatePages,
   onNavigatePageSummary,
   onNavigateAutoReports,
@@ -223,7 +218,7 @@ export function OverviewView({
           ចាប់ផ្ដើមតាមដានរបាយការណ៍ Page Facebook របស់អ្នក
         </h2>
         <p className="text-sm text-slate-600 mt-2 max-w-lg mx-auto leading-relaxed">
-          អ្នកអាចភ្ជាប់ Page Facebook ដោយផ្ទាល់ដើម្បីទាញទិន្នន័យ Messenger Chat រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ ឬបង្កើត Page ដោយដៃ។
+          អ្នកអាចភ្ជាប់ Page Facebook ដោយផ្ទាល់ដើម្បីទាញទិន្នន័យ Messenger Chat រៀងរាល់ថ្ងៃដោយស្វ័យប្រវត្តិ។
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 mt-6">
           <button
@@ -233,23 +228,6 @@ export function OverviewView({
           >
             <Link3D className="w-5 h-5" />
             ភ្ជាប់ Page Facebook ផ្ទាល់
-          </button>
-          <button
-            type="button"
-            onClick={onOpenNewPage}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <FolderPlus3D className="w-5 h-5" />
-            បន្ថែម Page ដោយដៃ
-          </button>
-          <button
-            type="button"
-            onClick={() => void onSeedSample()}
-            disabled={seeding}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
-          >
-            <Database3D className="w-5 h-5" />
-            {seeding ? 'កំពុងបញ្ចូល...' : 'បញ្ចូលទិន្នន័យសាកល្បង'}
           </button>
         </div>
       </div>
