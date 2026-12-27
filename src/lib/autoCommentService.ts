@@ -232,7 +232,7 @@ export function subscribeCommentReplyQueue(
       .select('*')
       .eq('owner_id', ownerId)
       .order('created_at', { ascending: false })
-      .limit(120);
+      .limit(300);
 
     if (cancelled) return;
     if (error) {

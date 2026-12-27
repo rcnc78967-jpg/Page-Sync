@@ -20,6 +20,7 @@ import {
   updateAutoCommentRule,
   type AutoCommentTokenStatus,
 } from '../lib/autoCommentService';
+import { AutoCommentLeadsTab } from './AutoCommentLeadsTab';
 import type {
   AutoCommentMatchMode,
   AutoCommentRule,
@@ -36,7 +37,7 @@ interface AutoCommentViewProps {
   onNavigateSettings: () => void;
 }
 
-type SubTab = 'rules' | 'queue';
+type SubTab = 'rules' | 'commenters' | 'queue';
 
 interface RuleDraft {
   name: string;
@@ -257,12 +258,15 @@ export function AutoCommentView({
     let pending = 0;
     let sent = 0;
     let failed = 0;
+    const uniqueCommenters = new Set<string>();
     for (const q of queueItems) {
       if (q.status === 'pending' || q.status === 'processing') pending += 1;
       else if (q.status === 'sent' || q.status === 'partial') sent += 1;
       else if (q.status === 'failed') failed += 1;
+      const personToken = q.commenterId.trim() || `name:${(q.commenterName.trim() || 'អតិថិជន Facebook').toLowerCase()}`;
+      uniqueCommenters.add(`${q.fbPageId || 'unknown'}::${personToken}`);
     }
-    return { activeRules, totalTriggered, pending, sent, failed };
+    return { activeRules, totalTriggered, pending, sent, failed, uniqueCommenters: uniqueCommenters.size };
   }, [rules, queueItems]);
 
 
@@ -521,11 +525,11 @@ export function AutoCommentView({
       </div>
 
       {/* Sub-Tabs */}
-      <div className="flex items-center gap-1 border-b border-slate-200">
+      <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
         <button
           type="button"
           onClick={() => setSubTab('rules')}
-          className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors ${
+          className={`px-4 py-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
             subTab === 'rules'
               ? 'border-blue-600 text-blue-700'
               : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -535,8 +539,19 @@ export function AutoCommentView({
         </button>
         <button
           type="button"
+          onClick={() => setSubTab('commenters')}
+          className={`px-4 py-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
+            subTab === 'commenters'
+              ? 'border-blue-600 text-blue-700'
+              : 'border-transparent text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          អ្នកចូល Comment ({stats.uniqueCommenters})
+        </button>
+        <button
+          type="button"
           onClick={() => setSubTab('queue')}
-          className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors ${
+          className={`px-4 py-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
             subTab === 'queue'
               ? 'border-blue-600 text-blue-700'
               : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -701,7 +716,16 @@ export function AutoCommentView({
         </div>
       )}
 
-      {/* Tab 2: Queue & Logs */}
+      {/* Tab 2: Captured Commenters */}
+      {subTab === 'commenters' && (
+        <AutoCommentLeadsTab
+          queueItems={queueItems}
+          pages={pages}
+          loading={loadingQueue}
+        />
+      )}
+
+      {/* Tab 3: Queue & Logs */}
       {subTab === 'queue' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           {loadingQueue ? (
