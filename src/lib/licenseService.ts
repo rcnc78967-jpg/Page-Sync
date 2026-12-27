@@ -3,7 +3,7 @@ import { requireSupabase, supabase } from './supabase';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 
 export const MASTER_DEVELOPER_EMAIL = 'darahouthr@gmail.com';
-export const FREE_TRIAL_DAYS = 15;
+export const FREE_TRIAL_DAYS = 7;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const FREE_TRIAL_MS = FREE_TRIAL_DAYS * DAY_MS;
 const DEVELOPER_MAX_EXPIRES_MS = 4070908800000; // 2099-01-01 UTC

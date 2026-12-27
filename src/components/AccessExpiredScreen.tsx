@@ -9,6 +9,7 @@ import {
 } from './Icons3D';
 import { APP_CONTACT_EMAIL, APP_CREATOR, APP_NAME } from '../lib/appVersion';
 import {
+  FREE_TRIAL_DAYS,
   formatLicenseDate,
   type DeveloperContactConfig,
   type LicenseEvaluation,
@@ -81,7 +82,7 @@ export function AccessExpiredScreen({
           <p className="mt-2 text-xs sm:text-sm text-slate-600 leading-relaxed max-w-md mx-auto">
             {isDisabled
               ? 'Developer បានផ្អាកសិទ្ធិចូលប្រើប្រាស់ Web App សម្រាប់គណនីនេះបណ្ដោះអាសន្ន។ សូមទំនាក់ទំនង Developer ដើម្បីបើកសិទ្ធិឡើងវិញ។'
-              : 'រយៈពេលសាកល្បង Free 15 ថ្ងៃ ឬសុពលភាពប្រើប្រាស់របស់អ្នកបានផុតកំណត់ហើយ។ សូមទំនាក់ទំនង Developer ដោយផ្ញើ Gmail ខាងក្រោម ដើម្បីបន្តសុពលភាព។'}
+              : `រយៈពេលសាកល្បង Free ${FREE_TRIAL_DAYS} ថ្ងៃ ឬសុពលភាពប្រើប្រាស់របស់អ្នកបានផុតកំណត់ហើយ។ សូមទំនាក់ទំនង Developer ដោយផ្ញើ Gmail ខាងក្រោម ដើម្បីទិញកញ្ចប់សេវាកម្មបន្ថែម ឬបន្តសុពលភាព។`}
           </p>
         </div>
 

@@ -504,6 +504,11 @@ export async function createPage(uid: string, input: FacebookPageInput): Promise
   });
 
   if (error) {
+    if (error.message && error.message.includes('PAGE_TRIAL_ALREADY_USED:')) {
+      throw new Error(
+        'Facebook Page នេះធ្លាប់បានប្រើសាកល្បង Free ៧ ថ្ងៃរួចហើយនៅលើ Gmail ផ្សេង។ សូមទិញកញ្ចប់សេវាកម្មបន្ថែម ដើម្បីភ្ជាប់ Page នេះម្ដងទៀត។',
+      );
+    }
     if (error.message && error.message.includes('PAGE_LIMIT_REACHED:')) {
       const match = error.message.match(/PAGE_LIMIT_REACHED:(\d+)\/(\d+)/);
       const maxPages = match?.[2] ?? '';

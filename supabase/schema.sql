@@ -416,7 +416,7 @@ create policy "user_licenses_insert" on public.user_licenses for insert
       or (
         status = 'active'
         and plan = 'trial'
-        and expires_at_ms = trial_started_at_ms + 1296000000
+        and expires_at_ms = trial_started_at_ms + 604800000
       )
     )
   );
@@ -924,7 +924,33 @@ $$;
 revoke all on function public.increment_monthly_usage(uuid, text, text) from public, anon, authenticated;
 grant execute on function public.increment_monthly_usage(uuid, text, text) to service_role;
 
--- Enforce max_pages quota at database level on page insert
+-- ============================================================
+-- 11. 7-Day Free Trial Anti-Abuse (Gmail + Facebook Page ID)
+-- ============================================================
+create table if not exists public.trial_page_claims (
+  fb_page_id text primary key check (char_length(fb_page_id) between 1 and 64 and fb_page_id ~ '^[a-zA-Z0-9_-]+$'),
+  first_owner_id uuid not null,
+  first_owner_email text not null default '' check (char_length(first_owner_email) <= 320),
+  claimed_at timestamptz not null default now()
+);
+
+alter table public.trial_page_claims enable row level security;
+revoke all on table public.trial_page_claims from anon, authenticated;
+grant select, insert, update, delete on table public.trial_page_claims to service_role;
+
+-- Backfill already connected Facebook Pages so existing pages cannot be re-trialed under a new Gmail
+insert into public.trial_page_claims (fb_page_id, first_owner_id, first_owner_email)
+select distinct on (p.fb_page_id)
+  p.fb_page_id,
+  p.owner_id,
+  coalesce(lower(ul.email), '')
+from public.pages p
+left join public.user_licenses ul on ul.user_id = p.owner_id
+where p.fb_page_id <> ''
+order by p.fb_page_id, p.created_at asc
+on conflict (fb_page_id) do nothing;
+
+-- Upgrade enforce_page_quota() to also block reusing an already-trialed Page ID on a different free-trial Gmail
 create or replace function public.enforce_page_quota()
 returns trigger
 language plpgsql
@@ -933,9 +959,12 @@ set search_path = public, auth
 as $$
 declare
   v_max_pages integer;
+  v_plan text;
   v_plan_tier text;
   v_email text;
   v_current_count integer;
+  v_claimed_owner uuid;
+  v_fb_page_id text;
 begin
   if current_user in ('postgres', 'service_role') then
     return new;
@@ -945,8 +974,8 @@ begin
     return new;
   end if;
 
-  select max_pages, plan_tier, lower(email)
-    into v_max_pages, v_plan_tier, v_email
+  select max_pages, plan, plan_tier, lower(email)
+    into v_max_pages, v_plan, v_plan_tier, v_email
     from public.user_licenses
     where user_id = new.owner_id;
 
@@ -955,6 +984,8 @@ begin
   end if;
 
   v_max_pages := coalesce(v_max_pages, 3);
+  v_plan := coalesce(v_plan, 'trial');
+  v_plan_tier := coalesce(v_plan_tier, 'trial');
 
   select count(*)::integer
     into v_current_count
@@ -963,6 +994,24 @@ begin
 
   if v_current_count >= v_max_pages then
     raise exception 'PAGE_LIMIT_REACHED:%/%', v_current_count, v_max_pages;
+  end if;
+
+  v_fb_page_id := trim(coalesce(new.fb_page_id, ''));
+  if v_fb_page_id <> '' then
+    select first_owner_id
+      into v_claimed_owner
+      from public.trial_page_claims
+      where fb_page_id = v_fb_page_id;
+
+    if v_claimed_owner is not null
+       and v_claimed_owner <> new.owner_id
+       and (v_plan = 'trial' or v_plan_tier = 'trial') then
+      raise exception 'PAGE_TRIAL_ALREADY_USED:%', v_fb_page_id;
+    end if;
+
+    insert into public.trial_page_claims (fb_page_id, first_owner_id, first_owner_email)
+    values (v_fb_page_id, new.owner_id, coalesce(v_email, ''))
+    on conflict (fb_page_id) do nothing;
   end if;
 
   return new;

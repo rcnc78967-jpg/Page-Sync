@@ -266,73 +266,85 @@ export function PagesView({
         className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
         style={{ '--stagger': 4 } as CSSProperties}
       >
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-          <div className="flex items-start gap-3 min-w-0">
-            <Telegram3D className="w-10 h-10 shrink-0" />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm sm:text-base font-semibold text-slate-900">
-                  សុពលភាពគណនី & ទំនាក់ទំនង Developer
-                </h2>
-                {isMasterDeveloper ? (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
-                    Master Developer
-                  </span>
-                ) : licenseEvaluation.reason === 'trial' ? (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                    សាកល្បង Free {FREE_TRIAL_DAYS} ថ្ងៃ ({licenseEvaluation.remainingDays} ថ្ងៃទៀត)
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    សកម្ម ({licenseEvaluation.remainingDays} ថ្ងៃទៀត)
-                  </span>
-                )}
+        {(() => {
+          const showDeveloperContactButton =
+            !isMasterDeveloper &&
+            (!licenseEvaluation.allowed || licenseEvaluation.remainingDays <= 7);
+          return (
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <Telegram3D className="w-10 h-10 shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                      {showDeveloperContactButton
+                        ? 'សុពលភាពគណនី & ទំនាក់ទំនង Developer'
+                        : 'សុពលភាពគណនី'}
+                    </h2>
+                    {isMasterDeveloper ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                        Master Developer
+                      </span>
+                    ) : licenseEvaluation.reason === 'trial' ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                        សាកល្បង Free {FREE_TRIAL_DAYS} ថ្ងៃ ({licenseEvaluation.remainingDays} ថ្ងៃទៀត)
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        សកម្ម ({licenseEvaluation.remainingDays} ថ្ងៃទៀត)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {isMasterDeveloper
+                      ? 'អ្នកជា Master Admin អាចគ្រប់គ្រងសិទ្ធិអ្នកប្រើប្រាស់ និងកំណត់តំណ Telegram Developer បានផ្ទាល់។'
+                      : showDeveloperContactButton
+                        ? 'នៅសល់ ៧ ថ្ងៃចុងក្រោយមុនផុតសុពលភាព — សូមផ្ញើ Gmail របស់អ្នកដើម្បីបន្ត ឬទិញកញ្ចប់សេវាកម្មបន្ថែម។'
+                        : 'គណនីរបស់អ្នកកំពុងសកម្មធម្មតា។ ប៊ូតុងទំនាក់ទំនងបន្តសុពលភាពនឹងបង្ហាញនៅ ៧ ថ្ងៃចុងក្រោយមុនផុតកំណត់។'}
+                  </p>
+                </div>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {isMasterDeveloper
-                  ? 'អ្នកជា Master Admin អាចគ្រប់គ្រងសិទ្ធិអ្នកប្រើប្រាស់ និងកំណត់តំណ Telegram Developer បានផ្ទាល់។'
-                  : 'ត្រូវការបន្តសុពលភាព ឬជំនួយបច្ចេកទេស? សូមផ្ញើ Gmail ខាងក្រោមទៅកាន់ Telegram Developer។'}
-              </p>
-            </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isMasterDeveloper && (
-              <button
-                type="button"
-                onClick={onOpenDeveloperKey}
-                className="btn-animated inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 whitespace-nowrap cursor-pointer"
-              >
-                <Key3D className="w-4 h-4 shrink-0" />
-                <span>បើក Key Developer</span>
-              </button>
-            )}
-            {telegramUrl ? (
-              <a
-                href={telegramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn-animated inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 shadow-xs whitespace-nowrap"
-              >
-                <Telegram3D className="w-4 h-4 shrink-0" />
-                <span>
-                  ទំនាក់ទំនង Telegram Developer
-                  {telegramHandle ? ` (${telegramHandle})` : ''}
-                </span>
-              </a>
-            ) : (
-              <a
-                href={`mailto:${APP_CONTACT_EMAIL}?subject=${encodeURIComponent(
-                  `ស្នើសុំបន្តសុពលភាព ${APP_NAME} - ${userEmail}`,
-                )}`}
-                className="btn-animated inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 whitespace-nowrap"
-              >
-                <Telegram3D className="w-4 h-4 shrink-0" />
-                <span>ទំនាក់ទំនង Developer ({APP_CONTACT_EMAIL})</span>
-              </a>
-            )}
-          </div>
-        </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isMasterDeveloper && (
+                  <button
+                    type="button"
+                    onClick={onOpenDeveloperKey}
+                    className="btn-animated inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 whitespace-nowrap cursor-pointer"
+                  >
+                    <Key3D className="w-4 h-4 shrink-0" />
+                    <span>បើក Key Developer</span>
+                  </button>
+                )}
+                {showDeveloperContactButton &&
+                  (telegramUrl ? (
+                    <a
+                      href={telegramUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-animated inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 shadow-xs whitespace-nowrap"
+                    >
+                      <Telegram3D className="w-4 h-4 shrink-0" />
+                      <span>
+                        ទំនាក់ទំនង Telegram Developer
+                        {telegramHandle ? ` (${telegramHandle})` : ''}
+                      </span>
+                    </a>
+                  ) : (
+                    <a
+                      href={`mailto:${APP_CONTACT_EMAIL}?subject=${encodeURIComponent(
+                        `ស្នើសុំបន្តសុពលភាព ${APP_NAME} - ${userEmail}`,
+                      )}`}
+                      className="btn-animated inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 whitespace-nowrap"
+                    >
+                      <Telegram3D className="w-4 h-4 shrink-0" />
+                      <span>ទំនាក់ទំនង Developer ({APP_CONTACT_EMAIL})</span>
+                    </a>
+                  ))}
+              </div>
+            </div>
+          );
+        })()}
 
         {(() => {
           const planMeta = license
