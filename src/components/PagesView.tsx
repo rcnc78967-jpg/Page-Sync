@@ -18,7 +18,7 @@ import { useState } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
 import { PWAInstallCard } from './PWAInstallUI';
-import { APP_CONTACT_EMAIL, APP_CREATOR, APP_NAME } from '../lib/appVersion';
+import { APP_CONTACT_EMAIL, APP_NAME } from '../lib/appVersion';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
 import {
   FREE_TRIAL_DAYS,
@@ -300,7 +300,7 @@ export function PagesView({
                       ? 'អ្នកជា Master Admin អាចគ្រប់គ្រងសិទ្ធិអ្នកប្រើប្រាស់ និងកំណត់តំណ Telegram Developer បានផ្ទាល់។'
                       : showDeveloperContactButton
                         ? 'នៅសល់ ៧ ថ្ងៃចុងក្រោយមុនផុតសុពលភាព — សូមផ្ញើ Gmail របស់អ្នកដើម្បីបន្ត ឬទិញកញ្ចប់សេវាកម្មបន្ថែម។'
-                        : 'គណនីរបស់អ្នកកំពុងសកម្មធម្មតា។ ប៊ូតុងទំនាក់ទំនងបន្តសុពលភាពនឹងបង្ហាញនៅ ៧ ថ្ងៃចុងក្រោយមុនផុតកំណត់។'}
+                        : 'គណនីរបស់អ្នកកំពុងសកម្មធម្មតា។'}
                   </p>
                 </div>
               </div>
@@ -404,41 +404,54 @@ export function PagesView({
           );
         })()}
 
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-slate-500">Gmail គណនីនេះ៖</span>
-            <span className="font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-md px-2 py-0.5 select-all">
-              {userEmail}
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleCopyUserEmail()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600 cursor-pointer"
-            >
-              <Copy3D className="w-3 h-3" />
-              <span>{copiedEmail ? 'បានចម្លង' : 'ចម្លង'}</span>
-            </button>
-          </div>
-          {!isMasterDeveloper && license && (
-            <div className="text-slate-500">
-              ផុតសុពលភាពថ្ងៃទី:{' '}
-              <strong className="font-mono text-slate-800">
-                {formatLicenseDate(license.expiresAtMs)}
-              </strong>
-            </div>
-          )}
-        </div>
+        {(() => {
+          const showDeveloperContact =
+            !isMasterDeveloper &&
+            (!licenseEvaluation.allowed || licenseEvaluation.remainingDays <= 7);
+          const showExpiryDate = !isMasterDeveloper && Boolean(license);
+          if (!showDeveloperContact && !showExpiryDate) return null;
+          return (
+            <>
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+                {showDeveloperContact && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-500">Gmail គណនីនេះ៖</span>
+                    <span className="font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-md px-2 py-0.5 select-all">
+                      {userEmail}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyUserEmail()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600 cursor-pointer"
+                    >
+                      <Copy3D className="w-3 h-3" />
+                      <span>{copiedEmail ? 'បានចម្លង' : 'ចម្លង'}</span>
+                    </button>
+                  </div>
+                )}
+                {showExpiryDate && license && (
+                  <div className="text-slate-500">
+                    ផុតសុពលភាពថ្ងៃទី:{' '}
+                    <strong className="font-mono text-slate-800">
+                      {formatLicenseDate(license.expiresAtMs)}
+                    </strong>
+                  </div>
+                )}
+              </div>
 
-        {supportNote && (
-          <div className="rounded-lg bg-sky-50/70 border border-sky-200/70 px-3.5 py-2.5 text-xs text-sky-900">
-            {supportNote}
-          </div>
-        )}
-        {!telegramUrl && !isMasterDeveloper && (
-          <div className="text-[11px] text-slate-400">
-            តំណ Telegram Developer មិនទាន់បានកំណត់នៅឡើយទេ — អាចទំនាក់ទំនង {APP_CREATOR} តាម Gmail {APP_CONTACT_EMAIL}។
-          </div>
-        )}
+              {showDeveloperContact && supportNote && (
+                <div className="rounded-lg bg-sky-50/70 border border-sky-200/70 px-3.5 py-2.5 text-xs text-sky-900">
+                  {supportNote}
+                </div>
+              )}
+              {showDeveloperContact && !telegramUrl && (
+                <div className="text-[11px] text-slate-400">
+                  តំណ Telegram Developer មិនទាន់បានកំណត់នៅឡើយទេ
+                </div>
+              )}
+            </>
+          );
+        })()}
       </div>
           </>
         }
