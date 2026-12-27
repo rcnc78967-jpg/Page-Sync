@@ -5,6 +5,7 @@ import {
   Download3D,
   ExternalLink3D,
   Search3D,
+  Trash3D,
   Users3D,
 } from './Icons3D';
 import type {
@@ -17,6 +18,8 @@ interface AutoCommentLeadsTabProps {
   queueItems: CommentReplyQueueItem[];
   pages: FacebookPage[];
   loading: boolean;
+  onClearAll?: () => Promise<void>;
+  clearingAll?: boolean;
 }
 
 interface CommenterGroup {
@@ -96,11 +99,14 @@ export function AutoCommentLeadsTab({
   queueItems,
   pages,
   loading,
+  onClearAll,
+  clearingAll = false,
 }: AutoCommentLeadsTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPageKey, setSelectedPageKey] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const pageOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -287,15 +293,54 @@ export function AutoCommentLeadsTab({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={filteredGroups.length === 0}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap self-start sm:self-auto"
-          >
-            <Download3D className="w-4 h-4 shrink-0" />
-            ទាញយក CSV
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredGroups.length === 0}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            >
+              <Download3D className="w-4 h-4 shrink-0" />
+              ទាញយក CSV
+            </button>
+
+            {onClearAll &&
+              (confirmClearAll ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={clearingAll}
+                    onClick={() => {
+                      void onClearAll().finally(() => {
+                        setConfirmClearAll(false);
+                        setExpandedKey(null);
+                      });
+                    }}
+                    className="px-3 py-2 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-60 transition-colors whitespace-nowrap"
+                  >
+                    {clearingAll ? 'កំពុងលុប…' : 'បញ្ជាក់លុបទាំងអស់'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingAll}
+                    onClick={() => setConfirmClearAll(false)}
+                    className="px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    បោះបង់
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(true)}
+                  disabled={queueItems.length === 0 || clearingAll}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                >
+                  <Trash3D className="w-4 h-4 shrink-0" />
+                  Clear all
+                </button>
+              ))}
+          </div>
         </div>
 
         <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-4">

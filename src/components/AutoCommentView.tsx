@@ -8,6 +8,7 @@ import {
   Trash3D,
 } from './Icons3D';
 import {
+  clearAllCommentQueueItems,
   createAutoCommentRule,
   deleteAutoCommentRule,
   deleteCommentQueueItem,
@@ -157,6 +158,8 @@ export function AutoCommentView({
 
   const [confirmDeleteRuleId, setConfirmDeleteRuleId] = useState<string | null>(null);
   const [confirmDeleteQueueId, setConfirmDeleteQueueId] = useState<string | null>(null);
+  const [confirmClearQueue, setConfirmClearQueue] = useState(false);
+  const [clearingQueue, setClearingQueue] = useState(false);
 
   const connectedPages = useMemo(
     () => pages.filter((p) => p.isActive && Boolean(p.fbPageId)),
@@ -412,6 +415,31 @@ export function AutoCommentView({
         kind: 'error',
         text: err instanceof Error ? err.message : 'មិនអាចលុបកំណត់ត្រា Queue បានទេ។',
       });
+    }
+  };
+
+  const handleClearAllQueue = async () => {
+    setClearingQueue(true);
+    setBanner(null);
+    try {
+      await clearAllCommentQueueItems(uid);
+      setQueueItems([]);
+      setConfirmDeleteQueueId(null);
+      setConfirmClearQueue(false);
+      setBanner({
+        kind: 'info',
+        text: 'បានលុបទិន្នន័យអ្នកចូល Comment និង Queue ទាំងអស់រួចរាល់។',
+      });
+    } catch (err) {
+      setBanner({
+        kind: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'មិនអាចលុបទិន្នន័យអ្នកចូល Comment និង Queue ទាំងអស់បានទេ។',
+      });
+    } finally {
+      setClearingQueue(false);
     }
   };
 
@@ -722,12 +750,49 @@ export function AutoCommentView({
           queueItems={queueItems}
           pages={pages}
           loading={loadingQueue}
+          onClearAll={handleClearAllQueue}
+          clearingAll={clearingQueue}
         />
       )}
 
       {/* Tab 3: Queue & Logs */}
       {subTab === 'queue' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-slate-700 tabular-nums">
+              Queue & ប្រវត្តិផ្ញើ ({queueItems.length})
+            </div>
+            {confirmClearQueue ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={clearingQueue}
+                  onClick={() => void handleClearAllQueue()}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  {clearingQueue ? 'កំពុងលុប…' : 'បញ្ជាក់លុបទាំងអស់'}
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingQueue}
+                  onClick={() => setConfirmClearQueue(false)}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  បោះបង់
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearQueue(true)}
+                disabled={queueItems.length === 0 || clearingQueue}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              >
+                <Trash3D className="w-3.5 h-3.5 shrink-0" />
+                Clear all
+              </button>
+            )}
+          </div>
           {loadingQueue ? (
             <div className="p-8 text-center text-xs text-slate-500">កំពុងទាញ Queue & ប្រវត្តិផ្ញើ…</div>
           ) : queueItems.length === 0 ? (

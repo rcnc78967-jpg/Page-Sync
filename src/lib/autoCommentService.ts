@@ -272,6 +272,12 @@ export async function deleteCommentQueueItem(queueId: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
+export async function clearAllCommentQueueItems(ownerId: string): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client.from('comment_reply_queue').delete().eq('owner_id', ownerId);
+  if (error) throw new Error(error.message);
+}
+
 export interface AutoCommentTokenStatus {
   vaultConfigured: boolean;
   tokenCount: number;
