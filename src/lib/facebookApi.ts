@@ -3,6 +3,8 @@ import { getSupabaseAccessToken } from './supabase';
 export interface FacebookAuthStatus {
   configured: boolean;
   connected: boolean;
+  vaultTokenCount?: number;
+  vaultPageIds?: string[];
   callbackUrl: string;
   webhookUrl?: string;
   webhookVerifyToken?: string;
@@ -150,8 +152,21 @@ async function safeReadJson<T>(resp: Response, fallbackError: string): Promise<T
   }
 }
 
+async function buildOptionalAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const token = await getSupabaseAccessToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function getFacebookAuthStatus(): Promise<FacebookAuthStatus> {
-  const resp = await fetch('/api/auth/status', { credentials: 'include' });
+  const authHeaders = await buildOptionalAuthHeaders();
+  const resp = await fetch('/api/auth/status', {
+    credentials: 'include',
+    headers: authHeaders,
+  });
   const body = await safeReadJson<FacebookAuthStatus>(
     resp,
     'មិនអាចភ្ជាប់ទៅកាន់ Backend API (/api/auth/status) បានទេ។ សូមប្រាកដថាអ្នកបាន Deploy ជាមួយ Serverless API (/api/index) ឬបើកកម្មវិធីលើ AI Studio URL។',
@@ -289,8 +304,10 @@ export async function fetchFacebookThread(params: {
   if (params.actorId) {
     qs.set('actorId', params.actorId);
   }
+  const authHeaders = await buildOptionalAuthHeaders();
   const resp = await fetch(`/api/facebook/thread?${qs.toString()}`, {
     credentials: 'include',
+    headers: authHeaders,
   });
   const body = await safeReadJson<ThreadDetailResult & { error?: string }>(
     resp,
@@ -309,10 +326,11 @@ export async function sendMessengerTypingAction(params: {
 }): Promise<void> {
   if (!params.fbPageId || !params.recipientId) return;
   try {
+    const authHeaders = await buildOptionalAuthHeaders();
     await fetch('/api/facebook/sender-action', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify(params),
     });
   } catch {
@@ -328,10 +346,11 @@ export async function sendFacebookReply(params: {
   message?: string;
   attachments?: ReplyAttachmentInput[];
 }): Promise<SendReplyResult> {
+  const authHeaders = await buildOptionalAuthHeaders();
   const resp = await fetch('/api/facebook/reply', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify(params),
   });
   const body = await safeReadJson<SendReplyResult & { error?: string }>(

@@ -76,6 +76,7 @@ interface LiveChatViewProps {
   chatBots: ChatBot[];
   loading: boolean;
   fbConnected: boolean;
+  vaultPageIds?: string[];
   syncing: boolean;
   liveSyncEnabled: boolean;
   initialInteraction?: PageInteraction | null;
@@ -362,6 +363,7 @@ export function LiveChatView({
   chatBots,
   loading,
   fbConnected,
+  vaultPageIds = [],
   syncing,
   liveSyncEnabled,
   initialInteraction,
@@ -593,10 +595,12 @@ export function LiveChatView({
   const activePage = activeInteraction ? pagesById.get(activeInteraction.pageId) : undefined;
   const fbPageId = activePage?.fbPageId || activeInteraction?.fbPageId || '';
   const displayPageName = activePage?.name || activeInteraction?.pageName || 'Facebook Page';
+  const canDirectChatAny = fbConnected || vaultPageIds.length > 0;
+  const canAccessPage = fbConnected || (Boolean(fbPageId) && vaultPageIds.includes(fbPageId));
 
   const loadThread = useCallback(
     async (silent = false) => {
-      if (!activeInteraction || !fbConnected || !fbPageId || !activeInteraction.externalId) {
+      if (!activeInteraction || !canAccessPage || !fbPageId || !activeInteraction.externalId) {
         if (!silent) {
           setThread(null);
           setThreadError(null);
@@ -627,7 +631,7 @@ export function LiveChatView({
         if (!silent) setLoadingThread(false);
       }
     },
-    [activeInteraction, fbConnected, fbPageId],
+    [activeInteraction, canAccessPage, fbPageId],
   );
 
   useEffect(() => {
@@ -648,7 +652,7 @@ export function LiveChatView({
     if (
       !activeInteraction ||
       !liveSyncEnabled ||
-      !fbConnected ||
+      !canAccessPage ||
       !fbPageId ||
       !activeInteraction.externalId
     ) {
@@ -696,7 +700,7 @@ export function LiveChatView({
   }, [
     selectedThreadKey,
     liveSyncEnabled,
-    fbConnected,
+    canAccessPage,
     fbPageId,
     activeInteraction?.externalId,
     activeInteraction?.actorId,
@@ -745,7 +749,7 @@ export function LiveChatView({
   const externalUrl = thread?.permalinkUrl || activeInteraction?.permalinkUrl || '';
   const canReply =
     Boolean(activeInteraction) &&
-    fbConnected &&
+    canAccessPage &&
     Boolean(fbPageId) &&
     Boolean(activeInteraction?.externalId) &&
     Boolean(resolvedRecipientId) &&
@@ -1334,11 +1338,11 @@ export function LiveChatView({
                 មិនទាន់មានសារ Chat ទេ
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
-                {fbConnected
-                  ? 'ទំព័រនេះបង្ហាញតែសារ Messenger Chat ប៉ុណ្ណោះ។ សាកល្បងចុចជ្រើសរើស ៧ ថ្ងៃ ឬទាញទិន្នន័យពី Facebook។'
-                  : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ដើម្បីទទួល និងឆ្លើយតប Chat ផ្ទាល់។'}
+                {canDirectChatAny
+                  ? 'ទំព័រនេះបង្ហាញតែសារ Messenger Chat ប៉ុណ្ណោះ។ សាកល្បងចុចជ្រើសរើស ៧ ថ្ងៃ ឬរង់ចាំសារថ្មីចូលតាម Real-Time។'
+                  : 'សូមភ្ជាប់គណនី Facebook ក្នុងទំព័រ «ការកំណត់» ម្ដង ដើម្បីទទួល និងចុច Chat Bot ផ្ញើទៅអតិថិជនផ្ទាល់។'}
               </p>
-              {!fbConnected && (
+              {!canDirectChatAny && (
                 <button
                   type="button"
                   onClick={onNavigatePages}
@@ -1507,7 +1511,7 @@ export function LiveChatView({
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
-                {fbConnected && fbPageId && activeInteraction.externalId && (
+                {canAccessPage && fbPageId && activeInteraction.externalId && (
                   <button
                     type="button"
                     onClick={() => void loadThread(false)}
@@ -1536,9 +1540,9 @@ export function LiveChatView({
 
             {/* Messages Scroll Area */}
             <div className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4 space-y-1.5 min-h-0 bg-white">
-              {!fbConnected && (
+              {!canAccessPage && (
                 <div className="mb-3 rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800">
-                  មិនទាន់ភ្ជាប់ Facebook ក្នុង Session នេះទេ — កំពុងបង្ហាញសារដែលបានរក្សាទុក។ សូមភ្ជាប់ Facebook ក្នុង «ការកំណត់» ដើម្បីឆ្លើយតប និងផ្ញើ Voice ផ្ទាល់។
+                  Page នេះមិនទាន់មាន Page Access Token រក្សាទុកក្នុងគណនី Gmail នេះទេ — កំពុងបង្ហាញសារដែលបានរក្សាទុក។ សូមភ្ជាប់ Facebook Page ម្ដងក្នុង «ការកំណត់» ដើម្បីចុច Chat Bot និងឆ្លើយតបផ្ទាល់។
                 </div>
               )}
 
@@ -1623,7 +1627,7 @@ export function LiveChatView({
                                 isOutgoing={isOutgoing}
                                 onPreviewMedia={onPreviewMedia}
                                 resolveFreshAudioUrl={
-                                  fbConnected && fbPageId && activeInteraction.externalId
+                                  canAccessPage && fbPageId && activeInteraction.externalId
                                     ? async () => {
                                         const fresh = await fetchFacebookThread({
                                           fbPageId,
@@ -1921,9 +1925,9 @@ export function LiveChatView({
                       placeholder={
                         canReply
                           ? 'សរសេរសារ...'
-                          : fbConnected
+                          : canAccessPage
                             ? 'មិនអាចឆ្លើយតបបានទេ'
-                            : 'ភ្ជាប់ Facebook ជាមុន'
+                            : 'ភ្ជាប់ Page ម្ដងជាមុន'
                       }
                       className="flex-1 bg-transparent border-0 text-[15px] leading-6 text-slate-900 placeholder:text-slate-500 resize-none focus:outline-none py-1 max-h-[108px] disabled:opacity-60"
                     />

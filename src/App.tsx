@@ -2431,6 +2431,7 @@ function WorkspaceShell() {
               chatBots={chatBots}
               loading={loadingData}
               fbConnected={Boolean(fbStatus?.connected)}
+              vaultPageIds={fbStatus?.vaultPageIds ?? []}
               syncing={syncing}
               liveSyncEnabled={liveSyncEnabled}
               initialInteraction={liveChatInitialItem}
@@ -2809,6 +2810,7 @@ function WorkspaceShell() {
         allInteractions={interactions}
         chatBots={chatBots}
         fbConnected={Boolean(fbStatus?.connected)}
+        vaultPageIds={fbStatus?.vaultPageIds ?? []}
         liveSyncEnabled={liveSyncEnabled}
         onNavigateChatBots={() => setActiveTab('chatbots')}
         onClose={() => setConversationDetailItem(null)}

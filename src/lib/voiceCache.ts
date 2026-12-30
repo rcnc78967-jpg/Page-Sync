@@ -1,3 +1,5 @@
+import { getSupabaseAccessToken } from './supabase';
+
 const VOICE_CACHE_STORAGE_NAME = 'pagepulse-voice-v1';
 
 export interface CachedVoiceEntry {
@@ -112,8 +114,19 @@ async function fetchAudioWithProgress(
   signal: AbortSignal | undefined,
   onProgress?: (percent: number, loadedBytes: number, totalBytes: number) => void,
 ): Promise<{ blob: Blob; status: number }> {
+  const isSameOriginProxy = fetchUrl.startsWith('/api/facebook/media-proxy');
+  let headers: Record<string, string> | undefined;
+  if (isSameOriginProxy) {
+    try {
+      const token = await getSupabaseAccessToken();
+      if (token) headers = { Authorization: `Bearer ${token}` };
+    } catch {
+      // Proceed with session cookie if available
+    }
+  }
   const resp = await fetch(fetchUrl, {
-    credentials: 'include',
+    credentials: isSameOriginProxy ? 'include' : 'omit',
+    headers,
     signal,
   });
 

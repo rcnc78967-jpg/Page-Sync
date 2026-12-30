@@ -64,6 +64,7 @@ import {
 import {
   enqueueAutoCommentJobs,
   getAutoCommentDiagnostics,
+  getOwnerStoredPageToken,
   getOwnerTokenStatus,
   processDueCommentQueueJobs,
   retryFailedQueueJob,
@@ -317,17 +318,116 @@ export function createApiApp() {
     res.json({ ok: true, serverTimeMs: Date.now() });
   });
 
+  // Shared helper: authorize Page access via Facebook OAuth cookie OR verified Gmail user's encrypted page_tokens vault
+  async function resolveAuthorizedPageSecret(
+    req: Request,
+    fbPageId: string,
+  ): Promise<
+    | {
+        ok: true;
+        pageSecret: { id: string; name: string; pageAccessToken: string };
+        viaVault: boolean;
+      }
+    | { ok: false; status: number; error: string }
+  > {
+    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSession(sidCookie);
+    if (session) {
+      if (session.pages.size === 0) {
+        try {
+          const freshPages = await fetchManagedPages(session.accessToken);
+          for (const p of freshPages) {
+            session.pages.set(p.id, p);
+          }
+        } catch (err) {
+          // If FB session hydration fails, fall through to vault check if Gmail JWT is present
+          const supabaseUserFallback = await verifySupabaseAccessToken(req.headers.authorization);
+          if (supabaseUserFallback?.emailVerified) {
+            const stored = await getOwnerStoredPageToken(supabaseUserFallback.uid, fbPageId);
+            if (stored) {
+              return { ok: true, pageSecret: stored, viaVault: true };
+            }
+          }
+          return {
+            ok: false,
+            status: 400,
+            error:
+              err instanceof Error
+                ? err.message
+                : 'មិនអាចផ្ទៀងផ្ទាត់សិទ្ធិ Page Facebook បានទេ។',
+          };
+        }
+      }
+      const fromSession = session.pages.get(fbPageId);
+      if (fromSession) {
+        return {
+          ok: true,
+          pageSecret: {
+            id: fromSession.id,
+            name: fromSession.name,
+            pageAccessToken: fromSession.pageAccessToken,
+          },
+          viaVault: false,
+        };
+      }
+    }
+
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (supabaseUser?.emailVerified) {
+      const stored = await getOwnerStoredPageToken(supabaseUser.uid, fbPageId);
+      if (stored) {
+        return { ok: true, pageSecret: stored, viaVault: true };
+      }
+      return {
+        ok: false,
+        status: 403,
+        error:
+          'Page នេះមិនទាន់មាន Page Access Token រក្សាទុកក្នុងគណនី Gmail នេះទេ។ សូមភ្ជាប់ Facebook Page ម្ដងក្នុង «ការកំណត់» ដើម្បីអាចផ្ញើ Chat Bot ផ្ទាល់បាន។',
+      };
+    }
+
+    if (session) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
+      };
+    }
+
+    return {
+      ok: false,
+      status: 401,
+      error: 'សូមចូលគណនី Gmail ដែលបានភ្ជាប់ Page ឬភ្ជាប់គណនី Facebook ជាមុនសិន។',
+    };
+  }
+
   // 1. OAuth configuration, webhook readiness & connection status
-  app.get('/api/auth/status', (req, res) => {
+  app.get('/api/auth/status', async (req, res) => {
     const { appId, appSecret } = getFacebookCredentials();
     const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const session = getSession(sidCookie);
+    let vaultPageIds: string[] = [];
+    let vaultTokenCount = 0;
+
+    if (req.headers.authorization && isSupabaseAdminConfigured()) {
+      const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+      if (supabaseUser?.emailVerified) {
+        const tokenStatus = await getOwnerTokenStatus(supabaseUser.uid);
+        vaultPageIds = tokenStatus.fbPageIds;
+        vaultTokenCount = tokenStatus.tokenCount;
+      }
+    }
+
     const webhookSummary = session
       ? getWebhookSummaryForPages(session.pages.keys())
-      : { activePages: 0, lastEventAt: null };
+      : vaultPageIds.length > 0
+        ? getWebhookSummaryForPages(vaultPageIds)
+        : { activePages: 0, lastEventAt: null };
     res.json({
       configured: Boolean(appId && appSecret),
       connected: Boolean(session),
+      vaultTokenCount,
+      vaultPageIds,
       callbackUrl: getRedirectUri('/auth/callback', req),
       webhookUrl: getRedirectUri('/api/facebook/webhook', req),
       webhookVerifyToken: session ? getWebhookVerifyToken() : '',
@@ -1171,13 +1271,6 @@ export function createApiApp() {
 
   // 7. Fetch full conversation/comment thread including image, video, audio/voice attachments
   app.get('/api/facebook/thread', async (req, res) => {
-    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    const session = getSession(sidCookie);
-    if (!session) {
-      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
-      return;
-    }
-
     const fbPageId =
       typeof req.query['fbPageId'] === 'string' ? req.query['fbPageId'].trim() : '';
     const interactionType = req.query['interactionType'] === 'chat' ? 'chat' : null;
@@ -1195,30 +1288,12 @@ export function createApiApp() {
       return;
     }
 
-    if (session.pages.size === 0) {
-      try {
-        const freshPages = await fetchManagedPages(session.accessToken);
-        for (const p of freshPages) {
-          session.pages.set(p.id, p);
-        }
-      } catch (err) {
-        res.status(400).json({
-          error:
-            err instanceof Error
-              ? err.message
-              : 'មិនអាចផ្ទៀងផ្ទាត់សិទ្ធិ Page Facebook បានទេ។',
-        });
-        return;
-      }
-    }
-
-    const pageSecret = session.pages.get(fbPageId);
-    if (!pageSecret) {
-      res.status(403).json({
-        error: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
-      });
+    const authResult = await resolveAuthorizedPageSecret(req, fbPageId);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
       return;
     }
+    const { pageSecret } = authResult;
 
     const threadKey = `${fbPageId}:${interactionType}:${externalId}`;
     const existingThreadCache = threadCache.get(threadKey);
@@ -1272,8 +1347,11 @@ export function createApiApp() {
     const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
     const session = getSession(sidCookie);
     if (!session) {
-      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
-      return;
+      const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+      if (!supabaseUser?.emailVerified) {
+        res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ឬចូលគណនី Gmail ជាមុនសិន។' });
+        return;
+      }
     }
 
     const rawUrl = typeof req.query['url'] === 'string' ? req.query['url'].trim() : '';
@@ -1372,12 +1450,6 @@ export function createApiApp() {
       res.status(403).json({ error: 'Forbidden origin' });
       return;
     }
-    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    const session = getSession(sidCookie);
-    if (!session) {
-      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
-      return;
-    }
 
     const body = req.body as {
       fbPageId?: unknown;
@@ -1418,30 +1490,12 @@ export function createApiApp() {
       return;
     }
 
-    if (session.pages.size === 0) {
-      try {
-        const freshPages = await fetchManagedPages(session.accessToken);
-        for (const p of freshPages) {
-          session.pages.set(p.id, p);
-        }
-      } catch (err) {
-        res.status(400).json({
-          error:
-            err instanceof Error
-              ? err.message
-              : 'មិនអាចផ្ទៀងផ្ទាត់សិទ្ធិ Page Facebook បានទេ។',
-        });
-        return;
-      }
-    }
-
-    const pageSecret = session.pages.get(fbPageId);
-    if (!pageSecret) {
-      res.status(403).json({
-        error: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។',
-      });
+    const authResult = await resolveAuthorizedPageSecret(req, fbPageId);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
       return;
     }
+    const { pageSecret } = authResult;
 
     try {
       const reply = await sendInteractionReply({
@@ -1474,12 +1528,6 @@ export function createApiApp() {
       res.status(403).json({ error: 'Forbidden origin' });
       return;
     }
-    const sidCookie = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    const session = getSession(sidCookie);
-    if (!session) {
-      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន។' });
-      return;
-    }
 
     const body = req.body as {
       fbPageId?: unknown;
@@ -1500,11 +1548,12 @@ export function createApiApp() {
       return;
     }
 
-    const pageSecret = session.pages.get(fbPageId);
-    if (!pageSecret) {
-      res.status(403).json({ error: 'Page នេះមិនស្ថិតក្នុងគណនី Facebook ដែលបានភ្ជាប់ទេ។' });
+    const authResult = await resolveAuthorizedPageSecret(req, fbPageId);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
       return;
     }
+    const { pageSecret } = authResult;
 
     try {
       const result = await sendMessengerSenderAction({

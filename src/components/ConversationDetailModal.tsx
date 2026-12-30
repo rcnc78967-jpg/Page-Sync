@@ -50,6 +50,7 @@ interface ConversationDetailModalProps {
   allInteractions: PageInteraction[];
   chatBots?: ChatBot[];
   fbConnected: boolean;
+  vaultPageIds?: string[];
   liveSyncEnabled?: boolean;
   onNavigateChatBots?: () => void;
   onClose: () => void;
@@ -268,6 +269,7 @@ export function ConversationDetailModal({
   allInteractions,
   chatBots = [],
   fbConnected,
+  vaultPageIds = [],
   liveSyncEnabled = true,
   onNavigateChatBots,
   onClose,
@@ -331,9 +333,11 @@ export function ConversationDetailModal({
     return () => window.clearInterval(timer);
   }, []);
 
+  const canAccessPage = fbConnected || (Boolean(fbPageId) && vaultPageIds.includes(fbPageId));
+
   const loadThread = useCallback(
     async (silent = false) => {
-      if (!interaction || !fbConnected || !fbPageId || !interaction.externalId) {
+      if (!interaction || !canAccessPage || !fbPageId || !interaction.externalId) {
         if (!silent) {
           setThread(null);
           setThreadError(null);
@@ -367,7 +371,7 @@ export function ConversationDetailModal({
         }
       }
     },
-    [interaction, fbConnected, fbPageId],
+    [interaction, canAccessPage, fbPageId],
   );
 
   useEffect(() => {
@@ -389,7 +393,7 @@ export function ConversationDetailModal({
   }, [interactionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!interaction || !liveSyncEnabled || !fbConnected || !fbPageId || !interaction.externalId) {
+    if (!interaction || !liveSyncEnabled || !canAccessPage || !fbPageId || !interaction.externalId) {
       return;
     }
 
@@ -434,7 +438,7 @@ export function ConversationDetailModal({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [interactionId, liveSyncEnabled, fbConnected, fbPageId, interaction?.externalId, interaction?.interactionType, interaction?.actorId]);
+  }, [interactionId, liveSyncEnabled, canAccessPage, fbPageId, interaction?.externalId, interaction?.interactionType, interaction?.actorId]);
 
   useEffect(() => {
     if (!interaction) return;
@@ -534,7 +538,7 @@ export function ConversationDetailModal({
   const resolvedRecipientId = thread?.recipientId || interaction.actorId || '';
   const externalUrl = thread?.permalinkUrl || interaction.permalinkUrl || '';
   const canReply =
-    fbConnected &&
+    canAccessPage &&
     Boolean(fbPageId) &&
     Boolean(interaction.externalId) &&
     Boolean(resolvedRecipientId) &&
@@ -877,7 +881,7 @@ export function ConversationDetailModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {fbConnected && fbPageId && interaction.externalId && (
+            {canAccessPage && fbPageId && interaction.externalId && (
               <button
                 type="button"
                 onClick={() => void loadThread()}
@@ -963,11 +967,11 @@ export function ConversationDetailModal({
 
         {/* Conversation Body */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3 bg-slate-50/40">
-          {!fbConnected ? (
+          {!canAccessPage ? (
             <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs text-amber-800 flex items-start gap-2">
               <Alert3D className="w-5 h-5 shrink-0 mt-0.5" />
               <span>
-                អ្នកមិនទាន់បានភ្ជាប់គណនី Facebook ក្នុង Session នេះទេ — កំពុងបង្ហាញទិន្នន័យសន្ទនាដែលបានរក្សាទុកក្នុងប្រព័ន្ធ (សម្រាប់រូបភាព វីដេអូ Voice និងការតបសារផ្ទាល់ សូមភ្ជាប់ Facebook ក្នុងទំព័រ «ការកំណត់»)។
+                Page នេះមិនទាន់មាន Page Access Token រក្សាទុកក្នុងគណនី Gmail នេះទេ — កំពុងបង្ហាញទិន្នន័យសន្ទនាដែលបានរក្សាទុកក្នុងប្រព័ន្ធ (សម្រាប់រូបភាព វីដេអូ Voice និងការចុច Chat Bot ផ្ទាល់ សូមភ្ជាប់ Facebook Page ម្ដងក្នុងទំព័រ «ការកំណត់»)។
               </span>
             </div>
           ) : threadError ? (
@@ -1075,7 +1079,7 @@ export function ConversationDetailModal({
                               onPreviewImage={setPreviewImageUrl}
                               resolveFreshAudioUrl={
                                 att.type === 'audio' &&
-                                fbConnected &&
+                                canAccessPage &&
                                 fbPageId &&
                                 interaction.externalId
                                   ? async () => {
@@ -1383,8 +1387,8 @@ export function ConversationDetailModal({
           ) : (
             <div className="flex items-center justify-between gap-3 text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
               <span>
-                {!fbConnected
-                  ? 'សូមភ្ជាប់គណនី Facebook ជាមុនសិន ដើម្បីអាចផ្ញើសារតបដោយផ្ទាល់ពី Web App បាន។'
+                {!canAccessPage
+                  ? 'Page នេះមិនទាន់មាន Page Access Token រក្សាទុកក្នុងគណនី Gmail នេះទេ។ សូមភ្ជាប់ Facebook Page ម្ដងក្នុង «ការកំណត់» ដើម្បីចុច Chat Bot និងផ្ញើសារតបផ្ទាល់។'
                   : !fbPageId || !interaction.externalId
                     ? 'Page ឬកំណត់ត្រានេះមិនទាន់មានលេខសម្គាល់ Facebook គ្រប់គ្រាន់សម្រាប់តបសារទេ។'
                     : 'មិនទាន់មាន ID អ្នកទទួល Messenger ដើម្បីផ្ញើសារតបដោយផ្ទាល់ទេ។'}
