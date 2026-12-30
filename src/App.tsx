@@ -2464,6 +2464,7 @@ function WorkspaceShell() {
               onSeedSample={handleSeedSample}
               onOpenNewPage={() => setPageModalState({ isOpen: true, editingPage: null })}
               onNavigatePages={() => setActiveTab('pages')}
+              onNavigateChatBots={() => setActiveTab('chatbots')}
               onNavigatePageSummary={() => setActiveTab('page-summary')}
               onNavigateAutoReports={() => setActiveTab('auto-reports')}
               onNavigateResponderReport={() => setActiveTab('responder-report')}
@@ -2622,6 +2623,8 @@ function WorkspaceShell() {
               pages={pages}
               chatBots={chatBots}
               loading={!chatBotsLoaded}
+              fbConnected={Boolean(fbStatus?.connected)}
+              onNavigatePages={() => setActiveTab('pages')}
               onCreateBot={async (input) => {
                 await createChatBot(uid, input);
               }}

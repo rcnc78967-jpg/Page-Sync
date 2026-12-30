@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Album3D,
   ArrowUpRight3D,
+  Bot3D,
   Briefcase3D,
   Chat3D,
   Clock3D,
@@ -51,6 +52,7 @@ interface OverviewViewProps {
   onSeedSample: () => Promise<void>;
   onOpenNewPage: () => void;
   onNavigatePages: () => void;
+  onNavigateChatBots?: () => void;
   onNavigatePageSummary: () => void;
   onNavigateAutoReports: () => void;
   onNavigateResponderReport: () => void;
@@ -91,6 +93,7 @@ export function OverviewView({
   onToggleLiveSync,
   onAutoSyncRange,
   onNavigatePages,
+  onNavigateChatBots,
   onNavigatePageSummary,
   onNavigateAutoReports,
   onNavigateResponderReport,
@@ -231,7 +234,20 @@ export function OverviewView({
             <Link3D className="w-5 h-5" />
             ភ្ជាប់ Page Facebook ផ្ទាល់
           </button>
+          {onNavigateChatBots && (
+            <button
+              type="button"
+              onClick={onNavigateChatBots}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-purple-700 bg-purple-50 border border-purple-200 rounded-lg hover:bg-purple-100 whitespace-nowrap shrink-0"
+            >
+              <Bot3D className="w-5 h-5" />
+              ប្រើ Chat Bot (មិនបាច់ភ្ជាប់ FB)
+            </button>
+          )}
         </div>
+        <p className="text-xs text-slate-500 mt-4">
+          ចូលប្រើដោយ Gmail តែមួយក៏អាចបង្កើត រក្សាទុក សាកល្បង និងចម្លងសារ Chat Bot បានភ្លាមៗ។
+        </p>
       </div>
     );
   }

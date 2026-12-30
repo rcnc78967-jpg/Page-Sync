@@ -5,11 +5,16 @@ import {
   Check3D,
   Clock3D,
   Close3D,
+  Copy3D,
   Edit3D,
+  Google3D,
   Image3D,
   Link3D,
   Mic3D,
+  Pause3D,
+  Play3D,
   Plus3D,
+  Rotate3D,
   Search3D,
   Smile3D,
   Trash3D,
@@ -53,6 +58,8 @@ interface ChatBotsViewProps {
   pages: FacebookPage[];
   chatBots: ChatBot[];
   loading: boolean;
+  fbConnected?: boolean;
+  onNavigatePages?: () => void;
   onCreateBot: (input: ChatBotInput) => Promise<void>;
   onUpdateBot: (botId: string, input: ChatBotInput) => Promise<void>;
   onToggleBotActive: (bot: ChatBot) => Promise<void>;
@@ -110,15 +117,52 @@ function stepHasContent(step: ChatBotStep): boolean {
   return Boolean((step.dataUrl || '').trim() || (step.url || '').trim());
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for restricted iframe contexts
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function buildBotTextSummary(steps: ChatBotStep[]): string {
+  return steps
+    .filter((s) => s.type === 'text' && Boolean((s.text || '').trim()))
+    .map((s) => (s.text || '').trim())
+    .join('\n\n');
+}
+
 export function ChatBotsView({
   pages,
   chatBots,
   loading,
+  fbConnected = false,
+  onNavigatePages,
   onCreateBot,
   onUpdateBot,
   onToggleBotActive,
   onRequestDeleteBot,
 }: ChatBotsViewProps) {
+  const isStandaloneMode = pages.length === 0;
   const [pageFilter, setPageFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -146,6 +190,120 @@ export function ChatBotsView({
   const [assignScope, setAssignScope] = useState<'all' | 'selected'>('all');
   const [assignSaving, setAssignSaving] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
+
+  // Copy feedback + standalone Chat Bot Runner / Preview Simulator
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyResetTimerRef = useRef<number | null>(null);
+  const [runningBot, setRunningBot] = useState<ChatBot | null>(null);
+  const [simSentCount, setSimSentCount] = useState<number>(0);
+  const [simWaitingSeconds, setSimWaitingSeconds] = useState<number>(0);
+  const [simRunning, setSimRunning] = useState<boolean>(false);
+  const simTimeoutRef = useRef<number | null>(null);
+  const simIntervalRef = useRef<number | null>(null);
+  const simEndRef = useRef<HTMLDivElement | null>(null);
+
+  const clearSimTimers = () => {
+    if (simTimeoutRef.current !== null) {
+      window.clearTimeout(simTimeoutRef.current);
+      simTimeoutRef.current = null;
+    }
+    if (simIntervalRef.current !== null) {
+      window.clearInterval(simIntervalRef.current);
+      simIntervalRef.current = null;
+    }
+  };
+
+  const handleCopy = async (key: string, value: string) => {
+    const ok = await copyTextToClipboard(value);
+    if (!ok) return;
+    setCopiedKey(key);
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = window.setTimeout(() => {
+      setCopiedKey((cur) => (cur === key ? null : cur));
+      copyResetTimerRef.current = null;
+    }, 1800);
+  };
+
+  const runningBotSteps = useMemo(
+    () => (runningBot ? getBotSteps(runningBot) : []),
+    [runningBot],
+  );
+
+  const openRunnerModal = (bot: ChatBot) => {
+    clearSimTimers();
+    setRunningBot(bot);
+    setSimSentCount(0);
+    setSimWaitingSeconds(0);
+    setSimRunning(true);
+  };
+
+  const closeRunnerModal = () => {
+    clearSimTimers();
+    setSimRunning(false);
+    setSimWaitingSeconds(0);
+    setRunningBot(null);
+  };
+
+  const handleSimReplay = () => {
+    clearSimTimers();
+    setSimSentCount(0);
+    setSimWaitingSeconds(0);
+    setSimRunning(true);
+  };
+
+  const handleSimSkipWait = () => {
+    clearSimTimers();
+    setSimWaitingSeconds(0);
+    setSimSentCount((c) => Math.min(runningBotSteps.length, c + 1));
+    setSimRunning(true);
+  };
+
+  const handleSimTogglePause = () => {
+    if (simSentCount >= runningBotSteps.length) {
+      handleSimReplay();
+      return;
+    }
+    setSimRunning((prev) => !prev);
+  };
+
+  useEffect(() => {
+    if (!runningBot || !simRunning) {
+      clearSimTimers();
+      return;
+    }
+    if (simSentCount >= runningBotSteps.length) {
+      setSimRunning(false);
+      setSimWaitingSeconds(0);
+      return;
+    }
+    const nextStep = runningBotSteps[simSentCount];
+    const delaySec = Math.max(0, Math.round(nextStep.delaySeconds || 0));
+    if (delaySec === 0) {
+      simTimeoutRef.current = window.setTimeout(() => {
+        simTimeoutRef.current = null;
+        setSimSentCount((c) => c + 1);
+      }, simSentCount === 0 ? 150 : 350);
+      return () => clearSimTimers();
+    }
+    setSimWaitingSeconds(delaySec);
+    simIntervalRef.current = window.setInterval(() => {
+      setSimWaitingSeconds((s) => (s > 1 ? s - 1 : 0));
+    }, 1000);
+    simTimeoutRef.current = window.setTimeout(() => {
+      clearSimTimers();
+      setSimWaitingSeconds(0);
+      setSimSentCount((c) => c + 1);
+    }, delaySec * 1000);
+    return () => clearSimTimers();
+  }, [runningBot, simRunning, simSentCount, runningBotSteps]);
+
+  useEffect(() => {
+    if (runningBot && simSentCount > 0) {
+      simEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [runningBot, simSentCount]);
 
   const setOneStepError = (stepId: string, message: string | null) => {
     setStepErrors((prev) => {
@@ -207,9 +365,14 @@ export function ChatBotsView({
   useEffect(() => {
     return () => {
       stopStream();
+      clearSimTimers();
       if (moveHighlightTimerRef.current !== null) {
         window.clearTimeout(moveHighlightTimerRef.current);
         moveHighlightTimerRef.current = null;
+      }
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
       }
     };
   }, []);
@@ -900,6 +1063,35 @@ export function ChatBotsView({
         </button>
       </div>
 
+      {/* Standalone Gmail-only info bar */}
+      {isStandaloneMode && (
+        <div className="bg-purple-50/80 border border-purple-200 rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-white border border-purple-200 flex items-center justify-center shrink-0 mt-0.5">
+              <Google3D className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-bold text-purple-900">
+                របៀបប្រើដោយ Gmail តែមួយ — មិនចាំបាច់ភ្ជាប់ Facebook Page
+              </div>
+              <p className="text-xs text-purple-800/90 mt-0.5 leading-relaxed">
+                អ្នកអាចបង្កើត រក្សាទុក កែលំដាប់ Upload រូបភាព/សំឡេង/វីដេអូ <strong>សាកល្បងរត់លំដាប់សារ</strong> និង <strong>ចម្លងសារ</strong> ប្រើបានភ្លាមៗ។ ពេលណាចង់ឱ្យ Bot ផ្ញើស្វ័យប្រវត្តិលើ Messenger សឹមភ្ជាប់ Facebook Page ពេលក្រោយ។
+              </p>
+            </div>
+          </div>
+          {onNavigatePages && (
+            <button
+              type="button"
+              onClick={onNavigatePages}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-purple-700 bg-white hover:bg-purple-100 border border-purple-200 rounded-xl whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Link3D className="w-4 h-4" />
+              <span>{fbConnected ? 'ជ្រើស Page' : 'ភ្ជាប់ FB ពេលក្រោយ'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Filters */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col md:flex-row gap-3">
         <div className="relative flex-1">
@@ -915,20 +1107,22 @@ export function ChatBotsView({
           />
         </div>
 
-        <select
-          value={pageFilter}
-          onChange={(e) => setPageFilter(e.target.value)}
-          aria-label="ច្រោះតាម Page"
-          className="px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:bg-white focus:border-blue-600"
-        >
-          <option value="all">គ្រប់ Page ទាំងអស់</option>
-          <option value="global">ប្រើរួម (គ្រប់ Page)</option>
-          {pages.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        {!isStandaloneMode && (
+          <select
+            value={pageFilter}
+            onChange={(e) => setPageFilter(e.target.value)}
+            aria-label="ច្រោះតាម Page"
+            className="px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:bg-white focus:border-blue-600"
+          >
+            <option value="all">គ្រប់ Page ទាំងអស់</option>
+            <option value="global">ប្រើរួម (គ្រប់ Page)</option>
+            {pages.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           value={categoryFilter}
@@ -977,6 +1171,8 @@ export function ChatBotsView({
             const firstAudio = steps.find((s) => s.type === 'audio' && (s.dataUrl || s.url));
             const firstVideo = steps.find((s) => s.type === 'video' && s.url);
             const scopeInfo = formatBotScopeLabel(bot, pages);
+            const allBotText = buildBotTextSummary(steps);
+            const botCopyKey = `bot_${bot.id}`;
 
             return (
               <div
@@ -1001,9 +1197,9 @@ export function ChatBotsView({
                                 ? 'text-purple-700'
                                 : 'text-blue-700'
                           }`}
-                          title={scopeInfo.fullLabel}
+                          title={isStandaloneMode && scopeInfo.isGlobal ? 'ប្រើផ្ទាល់ដោយគណនី Gmail' : scopeInfo.fullLabel}
                         >
-                          {scopeInfo.label}
+                          {isStandaloneMode && scopeInfo.isGlobal ? 'ប្រើផ្ទាល់ (Gmail)' : scopeInfo.label}
                         </span>
                         {scopeInfo.count >= 2 && (
                           <span className="px-1.5 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-purple-700 text-[10px] font-semibold">
@@ -1129,22 +1325,55 @@ export function ChatBotsView({
                 </div>
 
                 {/* Sequence summary + actions */}
-                <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                    <span className="font-semibold text-purple-700">{steps.length} ជំហាន</span>
-                    <span>·</span>
-                    <span>រយៈពេល {formatDelayKhmer(totalWait)}</span>
+                <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-purple-700">{steps.length} ជំហាន</span>
+                      <span>·</span>
+                      <span>រយៈពេល {formatDelayKhmer(totalWait)}</span>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
                     <button
                       type="button"
-                      onClick={() => openAssignPagesModal(bot)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-lg"
-                      title="ភ្ជាប់ Chat Bot នេះទៅ 2 Page ឬច្រើន"
+                      disabled={steps.length === 0}
+                      onClick={() => openRunnerModal(bot)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg disabled:opacity-40"
+                      title="សាកល្បងរត់លំដាប់សារ Chat Bot នេះផ្ទាល់ (មិនបាច់ភ្ជាប់ FB)"
                     >
-                      <Link3D className="w-3.5 h-3.5" />
-                      <span>Page</span>
+                      <Play3D className="w-3.5 h-3.5" />
+                      <span>សាកល្បង</span>
                     </button>
+                    {allBotText && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(botCopyKey, allBotText)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                          copiedKey === botCopyKey
+                            ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                            : 'text-slate-700 bg-white hover:bg-slate-100 border-slate-200'
+                        }`}
+                        title="ចម្លងអត្ថបទទាំងអស់ក្នុង Bot នេះ"
+                      >
+                        {copiedKey === botCopyKey ? (
+                          <Check3D className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy3D className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedKey === botCopyKey ? 'បានចម្លង' : 'ចម្លង'}</span>
+                      </button>
+                    )}
+                    {!isStandaloneMode && (
+                      <button
+                        type="button"
+                        onClick={() => openAssignPagesModal(bot)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-lg"
+                        title="ភ្ជាប់ Chat Bot នេះទៅ 2 Page ឬច្រើន"
+                      >
+                        <Link3D className="w-3.5 h-3.5" />
+                        <span>Page</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditModal(bot)}
@@ -1252,48 +1481,50 @@ export function ChatBotsView({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      ប្រើសម្រាប់ Page (អាចជ្រើសរួម 2 Page ឬច្រើន)
-                    </label>
-                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFormPageScope('all');
-                          setForm((prev) => ({ ...prev, pageIds: [] }));
-                        }}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                          formPageScope === 'all'
-                            ? 'bg-white text-emerald-700 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        គ្រប់ Page ទាំងអស់
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFormPageScope('selected')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                          formPageScope === 'selected'
-                            ? 'bg-white text-purple-700 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        ជ្រើស Page ({form.pageIds.length})
-                      </button>
-                    </div>
-                  </div>
-
-                  {formPageScope === 'all' ? (
-                    <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-800">
-                      Bot នេះអាចប្រើប្រាស់បាននៅលើ <strong>គ្រប់ Page ទាំងអស់</strong> ({pages.length} Page) ដោយមិនចាំបាច់បង្កើតស្ទួនទេ។
-                    </div>
-                  ) : pages.length === 0 ? (
-                    <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
-                      មិនទាន់មាន Page Facebook ត្រូវបានភ្ជាប់ទេ។
+                  {isStandaloneMode ? (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-800 leading-relaxed">
+                      <strong>ប្រើផ្ទាល់ (គណនី Gmail តែមួយ)៖</strong> Bot នេះនឹងរក្សាទុកក្នុងគណនី Gmail របស់អ្នក ហើយអាចសាកល្បងរត់ និងចម្លងសារប្រើបានភ្លាមៗដោយមិនចាំបាច់ភ្ជាប់ Facebook Page។ ពេលណាភ្ជាប់ Page ពេលក្រោយ Bot នេះនឹងប្រើបានលើគ្រប់ Page ដោយស្វ័យប្រវត្តិ។
                     </div>
                   ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          ប្រើសម្រាប់ Page (អាចជ្រើសរួម 2 Page ឬច្រើន)
+                        </label>
+                        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormPageScope('all');
+                              setForm((prev) => ({ ...prev, pageIds: [] }));
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                              formPageScope === 'all'
+                                ? 'bg-white text-emerald-700 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            គ្រប់ Page ទាំងអស់
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFormPageScope('selected')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                              formPageScope === 'selected'
+                                ? 'bg-white text-purple-700 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            ជ្រើស Page ({form.pageIds.length})
+                          </button>
+                        </div>
+                      </div>
+
+                      {formPageScope === 'all' ? (
+                        <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-800">
+                          Bot នេះអាចប្រើប្រាស់បាននៅលើ <strong>គ្រប់ Page ទាំងអស់</strong> ({pages.length} Page) ដោយមិនចាំបាច់បង្កើតស្ទួនទេ។
+                        </div>
+                      ) : (
                     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                         <span className="font-medium text-slate-600">
@@ -1346,6 +1577,8 @@ export function ChatBotsView({
                         })}
                       </div>
                     </div>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -2318,6 +2551,251 @@ export function ChatBotsView({
                 <Check3D className="w-4 h-4" />
                 <span>{assignSaving ? 'កំពុងរក្សាទុក...' : 'រក្សាទុក Page'}</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Standalone Chat Bot Runner / Preview Simulator Modal */}
+      {runningBot && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-900/65 p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="chatbot-runner-title"
+        >
+          <div className="modal-pop-in w-full max-w-xl max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+            {/* Header */}
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-xl shrink-0">
+                  {runningBot.emoji || '🤖'}
+                </span>
+                <div className="min-w-0">
+                  <h3
+                    id="chatbot-runner-title"
+                    className="text-sm sm:text-base font-bold text-slate-900 truncate"
+                  >
+                    សាកល្បង Chat Bot៖ {runningBot.title}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {runningBotSteps.length} ជំហាន · បង្ហាញតាមលំដាប់ ទី 1 → ទី {runningBotSteps.length} ដូច Messenger
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeRunnerModal}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+                aria-label="បិទ"
+              >
+                <Close3D className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Simulated chat stream */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-slate-50/80 min-h-[260px]">
+              {runningBotSteps.slice(0, simSentCount).map((step, idx) => {
+                const copyStepKey = `sim_${runningBot.id}_${step.id || idx}`;
+                const copyValue = step.type === 'text' ? step.text : step.url;
+                return (
+                  <div key={step.id || idx} className="flex flex-col items-end gap-1">
+                    <div className="flex items-center gap-1.5 text-[10px] text-slate-500 px-1">
+                      <span className="font-bold text-purple-700">ទី {idx + 1}</span>
+                      <span>·</span>
+                      <span>{stepTypeLabel(step.type)}</span>
+                      <span>·</span>
+                      <span>{formatDelayKhmer(step.delaySeconds)}</span>
+                    </div>
+
+                    <div className="max-w-[90%] rounded-2xl rounded-tr-sm border border-blue-200 bg-white shadow-xs p-3 space-y-2">
+                      {step.type === 'text' && (
+                        <p className="text-sm text-slate-900 whitespace-pre-wrap break-words leading-relaxed">
+                          {step.text}
+                        </p>
+                      )}
+
+                      {step.type === 'image' && (step.dataUrl || step.url) && (
+                        <img
+                          src={step.dataUrl || step.url}
+                          alt={step.name || 'រូបភាព'}
+                          className="max-h-64 rounded-xl border border-slate-200 bg-slate-100 object-contain"
+                        />
+                      )}
+
+                      {step.type === 'audio' && (step.dataUrl || step.url) && (
+                        <div className="min-w-[220px] space-y-1">
+                          <MessengerVoiceBubble src={step.dataUrl || step.url} />
+                          {step.name && (
+                            <div className="text-[10px] text-slate-500 truncate">{step.name}</div>
+                          )}
+                        </div>
+                      )}
+
+                      {step.type === 'video' && step.url && (
+                        <div className="space-y-1">
+                          <video
+                            controls
+                            playsInline
+                            preload="metadata"
+                            src={step.url}
+                            className="w-full max-h-64 rounded-xl bg-slate-950"
+                          />
+                          {step.name && (
+                            <div className="text-[10px] text-slate-500 truncate">{step.name}</div>
+                          )}
+                        </div>
+                      )}
+
+                      {copyValue && (
+                        <div className="flex justify-end pt-1 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(copyStepKey, copyValue)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md border transition-colors ${
+                              copiedKey === copyStepKey
+                                ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                : 'text-slate-600 bg-slate-50 hover:bg-slate-100 border-slate-200'
+                            }`}
+                          >
+                            {copiedKey === copyStepKey ? (
+                              <Check3D className="w-3 h-3" />
+                            ) : (
+                              <Copy3D className="w-3 h-3" />
+                            )}
+                            <span>
+                              {copiedKey === copyStepKey
+                                ? 'បានចម្លង'
+                                : step.type === 'text'
+                                  ? 'ចម្លងសារ'
+                                  : 'ចម្លង Link'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Typing indicator / waiting state */}
+              {simSentCount < runningBotSteps.length && (
+                <div className="flex flex-col items-end gap-1.5">
+                  <div className="rounded-2xl rounded-tr-sm border border-purple-200 bg-purple-50 px-3.5 py-2.5 flex items-center gap-2.5">
+                    {simRunning ? (
+                      <>
+                        <span className="inline-flex items-center gap-1" aria-hidden="true">
+                          <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce" />
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce"
+                            style={{ animationDelay: '150ms' }}
+                          />
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-bounce"
+                            style={{ animationDelay: '300ms' }}
+                          />
+                        </span>
+                        <span className="text-xs text-purple-800 font-medium">
+                          {simWaitingSeconds > 0
+                            ? `កំពុងរង់ចាំ ${simWaitingSeconds} វិនាទី មុនផ្ញើជំហានទី ${simSentCount + 1}...`
+                            : `កំពុងផ្ញើជំហានទី ${simSentCount + 1}...`}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-xs text-slate-700 font-medium">
+                        បានផ្អាកនៅមុនជំហានទី {simSentCount + 1}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSimSkipWait}
+                      className="px-2 py-0.5 text-[11px] font-semibold text-white bg-purple-600 hover:bg-purple-700 rounded-md shrink-0"
+                    >
+                      ផ្ញើភ្លាម
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {simSentCount >= runningBotSteps.length && runningBotSteps.length > 0 && (
+                <div className="text-center py-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700">
+                    <Check3D className="w-3.5 h-3.5" />
+                    <span>បានរត់គ្រប់ {runningBotSteps.length} ជំហានរួចរាល់</span>
+                  </span>
+                </div>
+              )}
+
+              <div ref={simEndRef} />
+            </div>
+
+            {/* Footer controls */}
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleSimTogglePause}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl"
+                >
+                  {simRunning ? (
+                    <Pause3D className="w-3.5 h-3.5" />
+                  ) : (
+                    <Play3D className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {simSentCount >= runningBotSteps.length
+                      ? 'រត់ម្ដងទៀត'
+                      : simRunning
+                        ? 'ផ្អាក'
+                        : 'បន្ត'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSimReplay}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl"
+                >
+                  <Rotate3D className="w-3.5 h-3.5" />
+                  <span>ចាប់ផ្ដើមឡើងវិញ</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {buildBotTextSummary(runningBotSteps) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        `sim_all_${runningBot.id}`,
+                        buildBotTextSummary(runningBotSteps),
+                      )
+                    }
+                    className={`inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors ${
+                      copiedKey === `sim_all_${runningBot.id}`
+                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                        : 'text-blue-700 bg-blue-50 hover:bg-blue-100 border-blue-200'
+                    }`}
+                  >
+                    {copiedKey === `sim_all_${runningBot.id}` ? (
+                      <Check3D className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy3D className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {copiedKey === `sim_all_${runningBot.id}`
+                        ? 'បានចម្លងទាំងអស់'
+                        : 'ចម្លងសារទាំងអស់'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={closeRunnerModal}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl"
+                >
+                  បិទ
+                </button>
+              </div>
             </div>
           </div>
         </div>
