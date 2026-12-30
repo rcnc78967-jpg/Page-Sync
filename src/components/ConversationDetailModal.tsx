@@ -42,6 +42,11 @@ import {
   formatExactDateTime,
   type ResponseTier,
 } from '../lib/responseTime';
+import {
+  clearPendingBotRun,
+  savePendingBotRun,
+  setBotRunActive,
+} from '../lib/pendingBotRun';
 import type { ChatBot, FacebookPage, PageInteraction } from '../types/report';
 
 interface ConversationDetailModalProps {
@@ -290,10 +295,14 @@ export function ConversationDetailModal({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const botRunCancelRef = useRef(false);
+  const botExplicitCancelRef = useRef(false);
+  const botUnmountingRef = useRef(false);
   const botSkipDelayRef = useRef<(() => void) | null>(null);
   const botDelayTimerRef = useRef<number | null>(null);
+  const activeBotRunRef = useRef<ActiveBotRun | null>(null);
+  activeBotRunRef.current = activeBotRun;
 
-  const abortActiveBotRun = useCallback(() => {
+  const stopBotLoopSilently = useCallback(() => {
     botRunCancelRef.current = true;
     if (botDelayTimerRef.current !== null) {
       window.clearInterval(botDelayTimerRef.current);
@@ -305,6 +314,12 @@ export function ConversationDetailModal({
       resolver();
     }
   }, []);
+
+  const abortActiveBotRun = useCallback(() => {
+    botExplicitCancelRef.current = true;
+    clearPendingBotRun();
+    stopBotLoopSilently();
+  }, [stopBotLoopSilently]);
 
   const skipCurrentBotDelay = useCallback(() => {
     if (botDelayTimerRef.current !== null) {
@@ -319,10 +334,26 @@ export function ConversationDetailModal({
   }, []);
 
   useEffect(() => {
-    return () => {
-      abortActiveBotRun();
+    setBotRunActive('conversation-modal', Boolean(activeBotRun));
+    if (!activeBotRun) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
     };
-  }, [abortActiveBotRun]);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [activeBotRun]);
+
+  useEffect(() => {
+    botUnmountingRef.current = false;
+    return () => {
+      botUnmountingRef.current = true;
+      setBotRunActive('conversation-modal', false);
+      stopBotLoopSilently();
+    };
+  }, [stopBotLoopSilently]);
 
   const interactionId = interaction?.id ?? '';
   const fbPageId = page?.fbPageId || interaction?.fbPageId || '';
@@ -375,8 +406,10 @@ export function ConversationDetailModal({
   );
 
   useEffect(() => {
-    abortActiveBotRun();
-    setActiveBotRun(null);
+    if (activeBotRunRef.current) {
+      abortActiveBotRun();
+      setActiveBotRun(null);
+    }
     setThread(null);
     setThreadError(null);
     setOptimisticReplies([]);
@@ -609,15 +642,17 @@ export function ConversationDetailModal({
     typingParams?: { fbPageId: string; recipientId: string },
   ): Promise<boolean> => {
     return new Promise((resolve) => {
-      let remaining = Math.max(0, Math.round(seconds));
-      if (remaining === 0 || botRunCancelRef.current) {
+      const initialSec = Math.max(0, Math.round(seconds));
+      if (initialSec === 0 || botRunCancelRef.current) {
         resolve(!botRunCancelRef.current);
         return;
       }
 
-      onTick(remaining);
+      const deadlineMs = Date.now() + initialSec * 1000;
+      let lastDisplayed = initialSec;
+      let lastTypingPingMs = Date.now();
+      onTick(initialSec);
 
-      let elapsedSec = 0;
       if (typingParams) {
         void sendMessengerTypingAction({
           ...typingParams,
@@ -640,21 +675,25 @@ export function ConversationDetailModal({
           finish();
           return;
         }
-        remaining -= 1;
-        elapsedSec += 1;
+        const now = Date.now();
+        const remaining = Math.max(0, Math.ceil((deadlineMs - now) / 1000));
         if (remaining <= 0) {
           finish();
-        } else {
-          // Meta automatically expires typing_on after ~20s, so refresh every 15s
-          if (typingParams && elapsedSec % 15 === 0) {
-            void sendMessengerTypingAction({
-              ...typingParams,
-              action: 'typing_on',
-            });
-          }
+          return;
+        }
+        // Meta automatically expires typing_on after ~20s, so refresh every 15s
+        if (typingParams && now - lastTypingPingMs >= 15000) {
+          lastTypingPingMs = now;
+          void sendMessengerTypingAction({
+            ...typingParams,
+            action: 'typing_on',
+          });
+        }
+        if (remaining !== lastDisplayed) {
+          lastDisplayed = remaining;
           onTick(remaining);
         }
-      }, 1000);
+      }, 500);
     });
   };
 
@@ -668,6 +707,7 @@ export function ConversationDetailModal({
     }
 
     botRunCancelRef.current = false;
+    botExplicitCancelRef.current = false;
     setSendingReply(true);
     setSendingBotId(bot.id);
     setReplyError(null);
@@ -675,8 +715,24 @@ export function ConversationDetailModal({
     setShowEmojiPicker(false);
 
     let sentCount = 0;
+    let completedAll = false;
     const warnings: string[] = [];
     let stoppedByError = '';
+    const isChatInteraction = interaction.interactionType === 'chat';
+
+    const baseCheckpoint = {
+      botId: bot.id,
+      botTitle: bot.title,
+      pageId: interaction.pageId,
+      fbPageId,
+      pageName: displayPageName,
+      interactionId: interaction.id,
+      externalId: interaction.externalId || '',
+      recipientId: resolvedRecipientId || '',
+      actorId: interaction.actorId || '',
+      customerName: customerRealName,
+      totalSteps: runnableSteps.length,
+    };
 
     const typingParams =
       fbPageId && resolvedRecipientId
@@ -691,6 +747,14 @@ export function ConversationDetailModal({
         const step = runnableSteps[i];
         const delaySec = Math.max(0, Math.round(step.delaySeconds || 0));
         const label = stepTypeLabel(step.type);
+
+        if (isChatInteraction && baseCheckpoint.externalId) {
+          savePendingBotRun({
+            ...baseCheckpoint,
+            nextStepIndex: i,
+            inFlight: false,
+          });
+        }
 
         setActiveBotRun({
           botId: bot.id,
@@ -718,6 +782,14 @@ export function ConversationDetailModal({
         }
 
         if (botRunCancelRef.current) break;
+
+        if (isChatInteraction && baseCheckpoint.externalId) {
+          savePendingBotRun({
+            ...baseCheckpoint,
+            nextStepIndex: i,
+            inFlight: true,
+          });
+        }
 
         setActiveBotRun({
           botId: bot.id,
@@ -764,6 +836,14 @@ export function ConversationDetailModal({
         setOptimisticReplies((prev) => [...prev, newMsg]);
 
         sentCount += 1;
+        if (isChatInteraction && baseCheckpoint.externalId) {
+          savePendingBotRun({
+            ...baseCheckpoint,
+            nextStepIndex: sentCount,
+            inFlight: false,
+          });
+        }
+
         if (sent.warnings && sent.warnings.length > 0) {
           warnings.push(...sent.warnings);
         }
@@ -786,6 +866,9 @@ export function ConversationDetailModal({
           }
         }
       }
+      if (!botRunCancelRef.current && sentCount >= runnableSteps.length) {
+        completedAll = true;
+      }
     } catch (err) {
       stoppedByError = err instanceof Error ? err.message : `មិនអាចផ្ញើ Bot «${bot.title}» បានទេ។`;
     } finally {
@@ -800,6 +883,14 @@ export function ConversationDetailModal({
         botDelayTimerRef.current = null;
       }
       botSkipDelayRef.current = null;
+      if (
+        isChatInteraction &&
+        (completedAll ||
+          botExplicitCancelRef.current ||
+          (stoppedByError && !botUnmountingRef.current))
+      ) {
+        clearPendingBotRun(bot.id, interaction.id);
+      }
       setActiveBotRun(null);
       setSendingReply(false);
       setSendingBotId(null);

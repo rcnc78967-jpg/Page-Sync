@@ -75,6 +75,13 @@ import {
   evaluateResponse,
   formatExactDateTime,
 } from '../lib/responseTime';
+import {
+  clearPendingBotRun,
+  getPendingBotRun,
+  savePendingBotRun,
+  setBotRunActive,
+  type PendingBotRun,
+} from '../lib/pendingBotRun';
 import type { ChatBot, FacebookPage, PageInteraction } from '../types/report';
 
 interface LiveChatViewProps {
@@ -462,9 +469,19 @@ export function LiveChatView({
 
   // Bot sequence runner state
   const [activeBotRun, setActiveBotRun] = useState<ActiveBotRun | null>(null);
+  const [pendingBotRun, setPendingBotRun] = useState<PendingBotRun | null>(() =>
+    getPendingBotRun(),
+  );
+  const [autoResumeSec, setAutoResumeSec] = useState<number | null>(null);
   const botRunCancelRef = useRef(false);
+  const botExplicitCancelRef = useRef(false);
+  const botUnmountingRef = useRef(false);
   const botSkipDelayRef = useRef<(() => void) | null>(null);
   const botDelayTimerRef = useRef<number | null>(null);
+  const activeBotRunRef = useRef<ActiveBotRun | null>(null);
+  activeBotRunRef.current = activeBotRun;
+  const autoResumeTriggeredRef = useRef(false);
+  const skipNextThreadAbortRef = useRef(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -499,7 +516,7 @@ export function LiveChatView({
     setRecordSeconds(0);
   }, []);
 
-  const abortActiveBotRun = useCallback(() => {
+  const stopBotLoopSilently = useCallback(() => {
     botRunCancelRef.current = true;
     if (botDelayTimerRef.current !== null) {
       window.clearInterval(botDelayTimerRef.current);
@@ -512,16 +529,42 @@ export function LiveChatView({
     }
   }, []);
 
+  const abortActiveBotRun = useCallback(() => {
+    botExplicitCancelRef.current = true;
+    clearPendingBotRun();
+    setPendingBotRun(null);
+    setAutoResumeSec(null);
+    stopBotLoopSilently();
+  }, [stopBotLoopSilently]);
+
+  // Warn before accidental reload/close and prevent SW updates while a Chat Bot is sending
   useEffect(() => {
+    setBotRunActive('live-chat', Boolean(activeBotRun));
+    if (!activeBotRun) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [activeBotRun]);
+
+  useEffect(() => {
+    botUnmountingRef.current = false;
+    return () => {
+      botUnmountingRef.current = true;
+      setBotRunActive('live-chat', false);
       cancelRecordingRef.current = true;
       if (recorderRef.current && recorderRef.current.state === 'recording') {
         recorderRef.current.stop();
       }
       stopRecordingStream();
-      abortActiveBotRun();
+      // Keep localStorage checkpoint intact on unexpected unmount/reload so the user can resume
+      stopBotLoopSilently();
     };
-  }, [stopRecordingStream, abortActiveBotRun]);
+  }, [stopRecordingStream, stopBotLoopSilently]);
 
   const pagesById = useMemo(() => {
     const map = new Map<string, FacebookPage>();
@@ -629,13 +672,20 @@ export function LiveChatView({
     onClearInitialInteraction?.();
   }, [initialInteraction, onClearInitialInteraction]);
 
-  // Auto-select first chat on Desktop only so Mobile starts cleanly on the Messenger Inbox screen
+  // Auto-select first chat on Desktop only (prefer pending resumable Chat Bot thread after reload)
   useEffect(() => {
     if (selectedThreadKey || filteredThreads.length === 0) return;
     if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      if (pendingBotRun) {
+        const pendingKey = `${pendingBotRun.pageId}::${pendingBotRun.actorId || pendingBotRun.interactionId}`;
+        if (allChatThreads.some((t) => t.key === pendingKey)) {
+          setSelectedThreadKey(pendingKey);
+          return;
+        }
+      }
       setSelectedThreadKey(filteredThreads[0].key);
     }
-  }, [selectedThreadKey, filteredThreads]);
+  }, [selectedThreadKey, filteredThreads, pendingBotRun, allChatThreads]);
 
   const selectedThread = useMemo(
     () => allChatThreads.find((t) => t.key === selectedThreadKey) ?? null,
@@ -793,8 +843,12 @@ export function LiveChatView({
   );
 
   useEffect(() => {
-    abortActiveBotRun();
-    setActiveBotRun(null);
+    if (skipNextThreadAbortRef.current) {
+      skipNextThreadAbortRef.current = false;
+    } else if (activeBotRunRef.current) {
+      abortActiveBotRun();
+      setActiveBotRun(null);
+    }
     setThread(null);
     setThreadError(null);
     setReplyError(null);
@@ -1174,13 +1228,15 @@ export function LiveChatView({
     typingParams?: { fbPageId: string; recipientId: string },
   ): Promise<boolean> => {
     return new Promise((resolve) => {
-      let remaining = Math.max(0, Math.round(seconds));
-      if (remaining === 0 || botRunCancelRef.current) {
+      const initialSec = Math.max(0, Math.round(seconds));
+      if (initialSec === 0 || botRunCancelRef.current) {
         resolve(!botRunCancelRef.current);
         return;
       }
-      onTick(remaining);
-      let elapsedSec = 0;
+      const deadlineMs = Date.now() + initialSec * 1000;
+      let lastDisplayed = initialSec;
+      let lastTypingPingMs = Date.now();
+      onTick(initialSec);
       if (typingParams) {
         void sendMessengerTypingAction({ ...typingParams, action: 'typing_on' });
       }
@@ -1198,145 +1254,316 @@ export function LiveChatView({
           finish();
           return;
         }
-        remaining -= 1;
-        elapsedSec += 1;
+        const now = Date.now();
+        const remaining = Math.max(0, Math.ceil((deadlineMs - now) / 1000));
         if (remaining <= 0) {
           finish();
-        } else {
-          if (typingParams && elapsedSec % 15 === 0) {
-            void sendMessengerTypingAction({ ...typingParams, action: 'typing_on' });
-          }
+          return;
+        }
+        if (typingParams && now - lastTypingPingMs >= 15000) {
+          lastTypingPingMs = now;
+          void sendMessengerTypingAction({ ...typingParams, action: 'typing_on' });
+        }
+        if (remaining !== lastDisplayed) {
+          lastDisplayed = remaining;
           onTick(remaining);
         }
-      }, 1000);
+      }, 500);
     });
   };
 
-  const handleSendBot = async (bot: ChatBot) => {
-    if (sendingReply || activeBotRun || !canReply || !activeInteraction || !selectedThreadKey) {
-      return;
-    }
-    const steps = getBotSteps(bot);
-    if (steps.length === 0) {
-      setReplyError(`Bot «${bot.title}» មិនទាន់មានខ្លឹមសារទេ។`);
-      return;
-    }
+  const handleSendBot = useCallback(
+    async (
+      bot: ChatBot,
+      startStepIndex = 0,
+      resumeTarget?: PendingBotRun,
+    ) => {
+      const targetFbPageId = resumeTarget?.fbPageId || fbPageId;
+      const targetPageId = resumeTarget?.pageId || activeInteraction?.pageId || '';
+      const targetPageName = resumeTarget?.pageName || displayPageName;
+      const targetInteractionId = resumeTarget?.interactionId || activeInteraction?.id || '';
+      const targetExternalId = resumeTarget?.externalId || activeInteraction?.externalId || '';
+      const targetRecipientId = resumeTarget?.recipientId || resolvedRecipientId;
+      const targetActorId = resumeTarget?.actorId || activeInteraction?.actorId || '';
+      const targetCustomerName =
+        resumeTarget?.customerName || selectedThread?.customerName || 'អតិថិជន';
+      const targetThreadKey = resumeTarget
+        ? `${resumeTarget.pageId}::${resumeTarget.actorId || resumeTarget.interactionId}`
+        : selectedThreadKey;
+      const targetCanReply = resumeTarget
+        ? fbConnected || (Boolean(targetFbPageId) && vaultPageIds.includes(targetFbPageId))
+        : canReply;
 
-    botRunCancelRef.current = false;
-    setSendingReply(true);
-    setReplyError(null);
-    setShowBotDrawer(false);
-    setShowEmojiPicker(false);
+      if (
+        sendingReply ||
+        activeBotRun ||
+        !targetCanReply ||
+        !targetFbPageId ||
+        !targetExternalId ||
+        !targetInteractionId
+      ) {
+        return;
+      }
+      const steps = getBotSteps(bot);
+      if (steps.length === 0) {
+        setReplyError(`Bot «${bot.title}» មិនទាន់មានខ្លឹមសារទេ។`);
+        return;
+      }
 
-    let sentCount = 0;
-    const typingParams =
-      fbPageId && resolvedRecipientId ? { fbPageId, recipientId: resolvedRecipientId } : undefined;
-    let typingSent = false;
+      const safeStart = Math.max(0, Math.min(startStepIndex, steps.length));
+      if (safeStart >= steps.length) {
+        clearPendingBotRun(bot.id, targetInteractionId);
+        setPendingBotRun(null);
+        setAutoResumeSec(null);
+        return;
+      }
 
-    try {
-      for (let i = 0; i < steps.length; i += 1) {
-        if (botRunCancelRef.current) break;
-        const step = steps[i];
-        const delaySec = Math.max(0, Math.round(step.delaySeconds || 0));
-        const label = stepTypeLabel(step.type);
-
-        setActiveBotRun({
-          botId: bot.id,
-          botTitle: bot.title,
-          stepIndex: i,
-          totalSteps: steps.length,
-          stepLabel: label,
-          remainingSec: delaySec,
-          sending: false,
-          sentCount,
-        });
-
-        if (delaySec > 0) {
-          if (typingParams) typingSent = true;
-          const ok = await waitWithCountdown(
-            delaySec,
-            (rem) => {
-              if (!botRunCancelRef.current) {
-                setActiveBotRun((cur) => (cur ? { ...cur, remainingSec: rem } : cur));
-              }
-            },
-            typingParams,
-          );
-          if (!ok || botRunCancelRef.current) break;
-        }
-        if (botRunCancelRef.current) break;
-
-        setActiveBotRun({
-          botId: bot.id,
-          botTitle: bot.title,
-          stepIndex: i,
-          totalSteps: steps.length,
-          stepLabel: label,
-          remainingSec: 0,
-          sending: true,
-          sentCount,
-        });
-
-        const payload = stepToReplyPayload(step);
-        const sent = await sendFacebookReply({
-          fbPageId,
-          interactionType: 'chat',
-          externalId: activeInteraction.externalId,
-          recipientId: resolvedRecipientId,
-          message: payload.message,
-          attachments: payload.attachments,
-        });
-        typingSent = false;
-
-        const atts: ThreadAttachment[] = (sent.sentParts || [])
-          .filter((p) => p.type !== 'text' && p.url)
-          .map((p) => ({
-            type: p.type === 'image' ? 'image' : p.type === 'audio' ? 'audio' : 'video',
-            url: p.url || '',
-            name: p.name,
-          }));
-        const senderName = displayPageName || cleanPersonName(sent.senderName, 'Facebook Page');
-        appendOptimisticReply(selectedThreadKey, {
-          id: sent.id,
-          senderRole: 'responder',
-          senderId: fbPageId,
-          senderName,
-          text: sent.text,
-          createdTime: sent.createdTime,
-          attachments: atts,
-        });
-
-        sentCount += 1;
-        if (sentCount === 1) {
-          void recordInteractionReply(activeInteraction.id, {
-            text: sent.text || `[${label}]`,
-            createdTime: sent.createdTime,
-            responderName: senderName,
-            responderId: fbPageId,
-            preserveExistingRepliedAt:
-              activeInteraction.latestSenderRole === 'customer'
-                ? undefined
-                : activeInteraction.repliedAt || undefined,
-          }).catch(() => undefined);
+      // Select the target conversation smoothly when resuming from reload
+      if (resumeTarget && targetThreadKey && selectedThreadKey !== targetThreadKey) {
+        const existsInThreads = allChatThreads.some((t) => t.key === targetThreadKey);
+        if (existsInThreads) {
+          skipNextThreadAbortRef.current = true;
+          setSelectedThreadKey(targetThreadKey);
         }
       }
-    } catch (err) {
-      setReplyError(
-        err instanceof Error ? err.message : `មិនអាចផ្ញើ Bot «${bot.title}» បានទេ។`,
-      );
-    } finally {
-      if (typingSent && typingParams) {
-        void sendMessengerTypingAction({ ...typingParams, action: 'typing_off' });
+
+      setPendingBotRun(null);
+      setAutoResumeSec(null);
+      botRunCancelRef.current = false;
+      botExplicitCancelRef.current = false;
+      setSendingReply(true);
+      setReplyError(null);
+      setShowBotDrawer(false);
+      setShowEmojiPicker(false);
+
+      let sentCount = safeStart;
+      let completedAll = false;
+      let failedWithError = false;
+      const typingParams =
+        targetFbPageId && targetRecipientId
+          ? { fbPageId: targetFbPageId, recipientId: targetRecipientId }
+          : undefined;
+      let typingSent = false;
+
+      const baseCheckpoint = {
+        botId: bot.id,
+        botTitle: bot.title,
+        pageId: targetPageId,
+        fbPageId: targetFbPageId,
+        pageName: targetPageName,
+        interactionId: targetInteractionId,
+        externalId: targetExternalId,
+        recipientId: targetRecipientId,
+        actorId: targetActorId,
+        customerName: targetCustomerName,
+        totalSteps: steps.length,
+      };
+
+      try {
+        for (let i = safeStart; i < steps.length; i += 1) {
+          if (botRunCancelRef.current) break;
+          const step = steps[i];
+          const delaySec = Math.max(0, Math.round(step.delaySeconds || 0));
+          const label = stepTypeLabel(step.type);
+
+          savePendingBotRun({
+            ...baseCheckpoint,
+            nextStepIndex: i,
+            inFlight: false,
+          });
+
+          setActiveBotRun({
+            botId: bot.id,
+            botTitle: bot.title,
+            stepIndex: i,
+            totalSteps: steps.length,
+            stepLabel: label,
+            remainingSec: delaySec,
+            sending: false,
+            sentCount,
+          });
+
+          if (delaySec > 0) {
+            if (typingParams) typingSent = true;
+            const ok = await waitWithCountdown(
+              delaySec,
+              (rem) => {
+                if (!botRunCancelRef.current) {
+                  setActiveBotRun((cur) => (cur ? { ...cur, remainingSec: rem } : cur));
+                }
+              },
+              typingParams,
+            );
+            if (!ok || botRunCancelRef.current) break;
+          }
+          if (botRunCancelRef.current) break;
+
+          // Mark step as in-flight right before network request so a crash mid-send never auto-duplicates
+          savePendingBotRun({
+            ...baseCheckpoint,
+            nextStepIndex: i,
+            inFlight: true,
+          });
+
+          setActiveBotRun({
+            botId: bot.id,
+            botTitle: bot.title,
+            stepIndex: i,
+            totalSteps: steps.length,
+            stepLabel: label,
+            remainingSec: 0,
+            sending: true,
+            sentCount,
+          });
+
+          const payload = stepToReplyPayload(step);
+          const sent = await sendFacebookReply({
+            fbPageId: targetFbPageId,
+            interactionType: 'chat',
+            externalId: targetExternalId,
+            recipientId: targetRecipientId,
+            message: payload.message,
+            attachments: payload.attachments,
+          });
+          typingSent = false;
+
+          const atts: ThreadAttachment[] = (sent.sentParts || [])
+            .filter((p) => p.type !== 'text' && p.url)
+            .map((p) => ({
+              type: p.type === 'image' ? 'image' : p.type === 'audio' ? 'audio' : 'video',
+              url: p.url || '',
+              name: p.name,
+            }));
+          const senderName = targetPageName || cleanPersonName(sent.senderName, 'Facebook Page');
+          if (targetThreadKey) {
+            appendOptimisticReply(targetThreadKey, {
+              id: sent.id,
+              senderRole: 'responder',
+              senderId: targetFbPageId,
+              senderName,
+              text: sent.text,
+              createdTime: sent.createdTime,
+              attachments: atts,
+            });
+          }
+
+          sentCount = i + 1;
+          // Immediately persist advancement past this sent step
+          savePendingBotRun({
+            ...baseCheckpoint,
+            nextStepIndex: sentCount,
+            inFlight: false,
+          });
+
+          if (sentCount === 1) {
+            const existingInteraction =
+              activeInteraction?.id === targetInteractionId
+                ? activeInteraction
+                : interactions.find((it) => it.id === targetInteractionId);
+            void recordInteractionReply(targetInteractionId, {
+              text: sent.text || `[${label}]`,
+              createdTime: sent.createdTime,
+              responderName: senderName,
+              responderId: targetFbPageId,
+              preserveExistingRepliedAt:
+                existingInteraction?.latestSenderRole === 'customer'
+                  ? undefined
+                  : existingInteraction?.repliedAt || undefined,
+            }).catch(() => undefined);
+          }
+        }
+        if (!botRunCancelRef.current && sentCount >= steps.length) {
+          completedAll = true;
+        }
+      } catch (err) {
+        failedWithError = true;
+        setReplyError(
+          err instanceof Error ? err.message : `មិនអាចផ្ញើ Bot «${bot.title}» បានទេ។`,
+        );
+      } finally {
+        if (typingSent && typingParams) {
+          void sendMessengerTypingAction({ ...typingParams, action: 'typing_off' });
+        }
+        if (botDelayTimerRef.current !== null) {
+          window.clearInterval(botDelayTimerRef.current);
+          botDelayTimerRef.current = null;
+        }
+        botSkipDelayRef.current = null;
+        if (completedAll || botExplicitCancelRef.current || (failedWithError && !botUnmountingRef.current)) {
+          clearPendingBotRun(bot.id, targetInteractionId);
+        }
+        setActiveBotRun(null);
+        setSendingReply(false);
       }
-      if (botDelayTimerRef.current !== null) {
-        window.clearInterval(botDelayTimerRef.current);
-        botDelayTimerRef.current = null;
-      }
-      botSkipDelayRef.current = null;
-      setActiveBotRun(null);
-      setSendingReply(false);
+    },
+    [
+      activeBotRun,
+      activeInteraction,
+      allChatThreads,
+      appendOptimisticReply,
+      canReply,
+      displayPageName,
+      fbConnected,
+      fbPageId,
+      interactions,
+      resolvedRecipientId,
+      selectedThread?.customerName,
+      selectedThreadKey,
+      sendingReply,
+      vaultPageIds,
+    ],
+  );
+
+  // Safely auto-resume interrupted runs ONLY when reload occurred during wait timer (!inFlight)
+  const pendingBotMatch = useMemo(
+    () => (pendingBotRun ? chatBots.find((b) => b.id === pendingBotRun.botId) ?? null : null),
+    [pendingBotRun, chatBots],
+  );
+  const canResumePendingPage = Boolean(
+    pendingBotRun &&
+      (fbConnected ||
+        (Boolean(pendingBotRun.fbPageId) && vaultPageIds.includes(pendingBotRun.fbPageId))),
+  );
+
+  useEffect(() => {
+    if (
+      !pendingBotRun ||
+      pendingBotRun.inFlight ||
+      autoResumeTriggeredRef.current ||
+      !pendingBotMatch ||
+      !canResumePendingPage ||
+      activeBotRun ||
+      sendingReply
+    ) {
+      setAutoResumeSec(null);
+      return;
     }
-  };
+
+    let remaining = 3;
+    setAutoResumeSec(remaining);
+    const timer = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        window.clearInterval(timer);
+        setAutoResumeSec(null);
+        autoResumeTriggeredRef.current = true;
+        void handleSendBot(pendingBotMatch, pendingBotRun.nextStepIndex, pendingBotRun);
+      } else {
+        setAutoResumeSec(remaining);
+      }
+    }, 1000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [
+    pendingBotRun,
+    pendingBotMatch,
+    canResumePendingPage,
+    activeBotRun,
+    sendingReply,
+    handleSendBot,
+  ]);
 
   const availableBots = useMemo(
     () =>
@@ -1358,12 +1585,80 @@ export function LiveChatView({
 
   return (
     <div
-      className={`flex bg-white lg:rounded-2xl lg:border lg:border-slate-200 overflow-hidden w-full lg:shadow-xs lg:h-[calc(100dvh-6.25rem)] ${
+      className={`flex flex-col bg-white lg:rounded-2xl lg:border lg:border-slate-200 overflow-hidden w-full lg:shadow-xs lg:h-[calc(100dvh-6.25rem)] ${
         isThreadOpen
           ? 'h-[100dvh]'
           : 'h-[calc(100dvh-4rem-env(safe-area-inset-top))]'
       }`}
     >
+      {/* Reload-Resumable Chat Bot Banner */}
+      {pendingBotRun && !activeBotRun && (
+        <div className="px-3 sm:px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-amber-950">
+            <Bot className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="leading-snug">
+              <strong className="font-semibold">
+                Bot «{pendingBotRun.botTitle}»
+              </strong>{' '}
+              ទៅ <strong className="font-semibold">{pendingBotRun.customerName}</strong> មិនទាន់ផ្ញើអស់ទេ ({pendingBotRun.nextStepIndex}/{pendingBotRun.totalSteps} ជំហាន)
+              {pendingBotRun.inFlight
+                ? ' — ត្រូវបានរំខានពេលកំពុងផ្ញើជំហានទី ' + (pendingBotRun.nextStepIndex + 1)
+                : autoResumeSec !== null
+                  ? ` — នឹងបន្តដោយស្វ័យប្រវត្តិក្នុង ${autoResumeSec}s`
+                  : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {pendingBotMatch && canResumePendingPage && (
+              <button
+                type="button"
+                onClick={() => {
+                  autoResumeTriggeredRef.current = true;
+                  setAutoResumeSec(null);
+                  void handleSendBot(pendingBotMatch, pendingBotRun.nextStepIndex, pendingBotRun);
+                }}
+                className="px-2.5 py-1 rounded-full bg-amber-600 hover:bg-amber-700 text-white font-semibold text-[11px] cursor-pointer"
+              >
+                បន្តជំហាន {pendingBotRun.nextStepIndex + 1}
+              </button>
+            )}
+            {pendingBotRun.inFlight &&
+              pendingBotMatch &&
+              canResumePendingPage &&
+              pendingBotRun.nextStepIndex + 1 < pendingBotRun.totalSteps && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    autoResumeTriggeredRef.current = true;
+                    setAutoResumeSec(null);
+                    void handleSendBot(
+                      pendingBotMatch,
+                      pendingBotRun.nextStepIndex + 1,
+                      pendingBotRun,
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded-full bg-white border border-amber-300 text-amber-800 font-medium text-[11px] hover:bg-amber-100 cursor-pointer"
+                >
+                  រំលងទៅ {pendingBotRun.nextStepIndex + 2}
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => {
+                autoResumeTriggeredRef.current = true;
+                setAutoResumeSec(null);
+                clearPendingBotRun(pendingBotRun.botId, pendingBotRun.interactionId);
+                setPendingBotRun(null);
+              }}
+              className="px-2.5 py-1 rounded-full bg-white border border-slate-200 text-slate-600 font-medium text-[11px] hover:bg-slate-50 cursor-pointer"
+            >
+              បោះបង់
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-1 min-h-0 overflow-hidden w-full">
       {/* LEFT PANE: Messenger-style Inbox List (Chat ONLY) */}
       <aside
         className={`${
@@ -2150,6 +2445,7 @@ export function LiveChatView({
           </>
         )}
       </section>
+      </div>
     </div>
   );
 }
