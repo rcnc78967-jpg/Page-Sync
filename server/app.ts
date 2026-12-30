@@ -630,6 +630,17 @@ export function createApiApp() {
         }
       }
 
+      // Broadcast customer chat events immediately before Auto Comment / Auto Inbox delay waits
+      const receivedAt = new Date().toISOString();
+      for (const ev of emitted) {
+        broadcastPageUpdateToSse(ev.fbPageId, {
+          reason: 'webhook_chat',
+          event: ev,
+          savedToFirestore: savedEventKeys.has(webhookEventKey(ev)),
+          receivedAt,
+        });
+      }
+
       const feedComments = processMetaFeedComments(req.body);
       if (feedComments.length > 0 && isSupabaseAdminConfigured()) {
         if (signatureVerified) {
@@ -678,16 +689,6 @@ export function createApiApp() {
             '[webhook] Skipping Inbox Auto-Reply enqueue because FACEBOOK_APP_SECRET is not configured for signature verification.',
           );
         }
-      }
-
-      const receivedAt = new Date().toISOString();
-      for (const ev of emitted) {
-        broadcastPageUpdateToSse(ev.fbPageId, {
-          reason: 'webhook_chat',
-          event: ev,
-          savedToFirestore: savedEventKeys.has(webhookEventKey(ev)),
-          receivedAt,
-        });
       }
     } catch (err) {
       console.error('Webhook processing error:', err);

@@ -415,6 +415,8 @@ export function subscribePageInteractions(
   }
 
   let active = true;
+  let hasLoadedOnce = false;
+  let byId = new Map<string, PageInteraction>();
   const maxDocs = getLimitForRangeDays(options.rangeDays);
   const safeMinDate = SCHEMA_LIMITS.DATE_PATTERN.test(options.minDate)
     ? options.minDate
@@ -422,7 +424,23 @@ export function subscribePageInteractions(
   // Widen by 1 day in the DB query so UTC ISO timestamps near midnight in UTC+7 (Cambodia)
   // and previously stuck rows with an old `date` column are never dropped by PostgREST.
   const widenedDate = shiftDateString(safeMinDate, -1);
+
+  const isInWindow = (item: PageInteraction): boolean =>
+    item.date >= safeMinDate ||
+    Boolean(item.occurredAt && item.occurredAt >= widenedDate) ||
+    Boolean(item.repliedAt && item.repliedAt >= widenedDate);
+
+  const emitSnapshot = () => {
+    if (!active) return;
+    const sorted = sortPageInteractions(Array.from(byId.values())).slice(0, maxDocs);
+    onData(sorted);
+  };
+
+  // Track recent Realtime patches so an in-flight HTTP load() cannot revert a newer push
+  const recentPatches = new Map<string, { item: PageInteraction | null; atMs: number }>();
+
   const load = async () => {
+    const loadStartedAt = Date.now();
     const { data, error } = await supabase!
       .from(INTERACTIONS_TABLE)
       .select('*')
@@ -440,8 +458,26 @@ export function subscribePageInteractions(
       }
       return;
     }
-    const items = ((data || []) as Array<Record<string, unknown>>).map(mapPageInteractionRow);
-    onData(sortPageInteractions(items));
+    const nextMap = new Map<string, PageInteraction>();
+    for (const row of (data || []) as Array<Record<string, unknown>>) {
+      const mapped = mapPageInteractionRow(row);
+      if (mapped.id) nextMap.set(mapped.id, mapped);
+    }
+    // Re-apply any Realtime events that arrived while load() was in flight
+    for (const [id, patch] of recentPatches.entries()) {
+      if (patch.atMs >= loadStartedAt) {
+        if (patch.item && isInWindow(patch.item)) {
+          nextMap.set(id, patch.item);
+        } else {
+          nextMap.delete(id);
+        }
+      } else if (loadStartedAt - patch.atMs > 15_000) {
+        recentPatches.delete(id);
+      }
+    }
+    byId = nextMap;
+    hasLoadedOnce = true;
+    emitSnapshot();
   };
 
   const debounced = createDebouncedRefetch(load, 150);
@@ -456,14 +492,54 @@ export function subscribePageInteractions(
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
+  let hasSubscribedBefore = false;
   const channel = supabase
     .channel(`interactions_${uid}_${safeMinDate}`)
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: INTERACTIONS_TABLE, filter: `owner_id=eq.${uid}` },
-      () => debounced.trigger(),
+      (payload) => {
+        if (!active) return;
+        const eventType = payload.eventType;
+        if (eventType === 'DELETE') {
+          const oldRow = payload.old as Record<string, unknown> | undefined;
+          const deletedId = typeof oldRow?.['id'] === 'string' ? oldRow['id'] : '';
+          if (deletedId) {
+            recentPatches.set(deletedId, { item: null, atMs: Date.now() });
+            if (byId.delete(deletedId) || !hasLoadedOnce) {
+              emitSnapshot();
+            }
+            return;
+          }
+          debounced.trigger();
+          return;
+        }
+        const newRow = payload.new as Record<string, unknown> | undefined;
+        if (newRow && typeof newRow['id'] === 'string' && newRow['id']) {
+          const mapped = mapPageInteractionRow(newRow);
+          const nowMs = Date.now();
+          if (isInWindow(mapped)) {
+            recentPatches.set(mapped.id, { item: mapped, atMs: nowMs });
+            byId.set(mapped.id, mapped);
+            emitSnapshot();
+          } else if (byId.has(mapped.id)) {
+            recentPatches.set(mapped.id, { item: null, atMs: nowMs });
+            byId.delete(mapped.id);
+            emitSnapshot();
+          }
+          return;
+        }
+        debounced.trigger();
+      },
     )
-    .subscribe();
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        if (hasSubscribedBefore) {
+          debounced.trigger();
+        }
+        hasSubscribedBefore = true;
+      }
+    });
 
   return () => {
     active = false;
