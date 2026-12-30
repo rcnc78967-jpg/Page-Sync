@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type DragEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert3D,
   Bot3D,
@@ -132,6 +132,11 @@ export function ChatBotsView({
   const [processingStepId, setProcessingStepId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [cloudinaryReady, setCloudinaryReady] = useState<boolean | null>(null);
+  const [draggedStepIndex, setDraggedStepIndex] = useState<number | null>(null);
+  const [dragOverStepIndex, setDragOverStepIndex] = useState<number | null>(null);
+  const [recentlyMovedStepId, setRecentlyMovedStepId] = useState<string | null>(null);
+  const dragAllowedRef = useRef(false);
+  const moveHighlightTimerRef = useRef<number | null>(null);
 
   const setOneStepError = (stepId: string, message: string | null) => {
     setStepErrors((prev) => {
@@ -193,6 +198,10 @@ export function ChatBotsView({
   useEffect(() => {
     return () => {
       stopStream();
+      if (moveHighlightTimerRef.current !== null) {
+        window.clearTimeout(moveHighlightTimerRef.current);
+        moveHighlightTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -236,8 +245,20 @@ export function ChatBotsView({
     return map;
   };
 
+  const resetReorderState = () => {
+    setDraggedStepIndex(null);
+    setDragOverStepIndex(null);
+    setRecentlyMovedStepId(null);
+    dragAllowedRef.current = false;
+    if (moveHighlightTimerRef.current !== null) {
+      window.clearTimeout(moveHighlightTimerRef.current);
+      moveHighlightTimerRef.current = null;
+    }
+  };
+
   const openCreateModal = () => {
     stopStream();
+    resetReorderState();
     const next = emptyForm(chatBots.length);
     setEditingBot(null);
     setForm(next);
@@ -253,6 +274,7 @@ export function ChatBotsView({
 
   const openEditModal = (bot: ChatBot) => {
     stopStream();
+    resetReorderState();
     const next = botToForm(bot);
     setEditingBot(bot);
     setForm(next);
@@ -268,6 +290,7 @@ export function ChatBotsView({
 
   const closeModal = () => {
     stopStream();
+    resetReorderState();
     setModalOpen(false);
     setEditingBot(null);
     setFormError(null);
@@ -304,15 +327,81 @@ export function ChatBotsView({
     });
   };
 
-  const moveStep = (index: number, direction: -1 | 1) => {
+  const moveStepToIndex = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      fromIndex >= form.steps.length ||
+      toIndex < 0 ||
+      toIndex >= form.steps.length
+    ) {
+      return;
+    }
+    const movedId = form.steps[fromIndex]?.id ?? null;
     setForm((prev) => {
-      const target = index + direction;
-      if (target < 0 || target >= prev.steps.length) return prev;
+      if (
+        fromIndex < 0 ||
+        fromIndex >= prev.steps.length ||
+        toIndex < 0 ||
+        toIndex >= prev.steps.length
+      ) {
+        return prev;
+      }
       const copy = [...prev.steps];
-      const [moved] = copy.splice(index, 1);
-      copy.splice(target, 0, moved);
+      const [moved] = copy.splice(fromIndex, 1);
+      copy.splice(toIndex, 0, moved);
       return { ...prev, steps: copy };
     });
+    if (movedId) {
+      setRecentlyMovedStepId(movedId);
+      if (moveHighlightTimerRef.current !== null) {
+        window.clearTimeout(moveHighlightTimerRef.current);
+      }
+      moveHighlightTimerRef.current = window.setTimeout(() => {
+        setRecentlyMovedStepId(null);
+        moveHighlightTimerRef.current = null;
+      }, 1200);
+    }
+  };
+
+  const moveStep = (index: number, direction: -1 | 1) => {
+    moveStepToIndex(index, index + direction);
+  };
+
+  const handleStepDragStart = (e: DragEvent<HTMLDivElement>, index: number) => {
+    if (!dragAllowedRef.current || form.steps.length <= 1) {
+      e.preventDefault();
+      return;
+    }
+    setDraggedStepIndex(index);
+    setDragOverStepIndex(index);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(index));
+  };
+
+  const handleStepDragOver = (e: DragEvent<HTMLDivElement>, index: number) => {
+    if (draggedStepIndex === null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (dragOverStepIndex !== index) {
+      setDragOverStepIndex(index);
+    }
+  };
+
+  const handleStepDrop = (e: DragEvent<HTMLDivElement>, targetIndex: number) => {
+    if (draggedStepIndex === null) return;
+    e.preventDefault();
+    const fromIndex = draggedStepIndex;
+    setDraggedStepIndex(null);
+    setDragOverStepIndex(null);
+    dragAllowedRef.current = false;
+    moveStepToIndex(fromIndex, targetIndex);
+  };
+
+  const handleStepDragEnd = () => {
+    setDraggedStepIndex(null);
+    setDragOverStepIndex(null);
+    dragAllowedRef.current = false;
   };
 
   const duplicateStep = (index: number) => {
@@ -1110,6 +1199,11 @@ export function ChatBotsView({
                   </h4>
                   <p className="text-[11px] text-slate-500">
                     Bot នឹងផ្ញើតាមលេខរៀង ទី 1 → ទី 2 → ទី 3 ដោយរង់ចាំតាមនាទី/វិនាទីដែលបានកំណត់
+                    {form.steps.length > 1 && (
+                      <span className="block text-purple-700 font-medium mt-0.5">
+                        អាចប្ដូរលំដាប់សារបាន៖ ជ្រើស «ទី…» លើជំហានណាមួយ, ចុច ↑/↓, ឬអូសទម្លាក់តាមរូប ⋮⋮
+                      </span>
+                    )}
                   </p>
                 </div>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-50 border border-purple-200 text-xs font-semibold text-purple-800">
@@ -1127,9 +1221,21 @@ export function ChatBotsView({
                   const isProcessingThis = processingStepId === step.id;
                   const isRecordingThis = recordingStepId === step.id;
                   const isEmojiOpen = activeEmojiStepId === step.id;
+                  const isDraggingThis = draggedStepIndex === index;
+                  const isDragOverThis =
+                    dragOverStepIndex === index && draggedStepIndex !== null && draggedStepIndex !== index;
+                  const isRecentlyMoved = recentlyMovedStepId === step.id;
 
                   return (
-                    <div key={step.id} className="relative">
+                    <div
+                      key={step.id}
+                      className="relative"
+                      draggable={form.steps.length > 1}
+                      onDragStart={(e) => handleStepDragStart(e, index)}
+                      onDragOver={(e) => handleStepDragOver(e, index)}
+                      onDrop={(e) => handleStepDrop(e, index)}
+                      onDragEnd={handleStepDragEnd}
+                    >
                       {/* Vertical connector between steps */}
                       {index < form.steps.length - 1 && (
                         <div
@@ -1138,13 +1244,81 @@ export function ChatBotsView({
                         />
                       )}
 
-                      <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <div
+                        className={`rounded-2xl border p-3.5 space-y-3 transition-all ${
+                          isDraggingThis
+                            ? 'opacity-55 border-dashed border-purple-400 bg-purple-50/40 scale-[0.99]'
+                            : isDragOverThis
+                              ? 'border-purple-500 ring-2 ring-purple-400/60 bg-purple-50/60'
+                              : isRecentlyMoved
+                                ? 'border-purple-500 ring-2 ring-purple-300 bg-purple-50/40'
+                                : 'border-slate-200 bg-slate-50/70'
+                        }`}
+                      >
                         {/* Step top toolbar */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="px-2 py-0.5 rounded-lg bg-purple-600 text-white text-xs font-bold shrink-0">
-                              ទី {index + 1}
-                            </span>
+                            {form.steps.length > 1 && (
+                              <span
+                                onMouseDown={() => {
+                                  dragAllowedRef.current = true;
+                                }}
+                                onMouseUp={() => {
+                                  dragAllowedRef.current = false;
+                                }}
+                                title="អូសដើម្បីប្ដូរទីតាំងលំដាប់សារ"
+                                aria-label="អូសដើម្បីប្ដូរទីតាំងលំដាប់សារ"
+                                className="inline-flex items-center justify-center w-6 h-6 rounded-lg text-slate-400 hover:text-purple-700 hover:bg-purple-100/70 cursor-grab active:cursor-grabbing select-none shrink-0"
+                              >
+                                <svg
+                                  viewBox="0 0 16 16"
+                                  fill="currentColor"
+                                  className="w-3.5 h-3.5"
+                                  aria-hidden="true"
+                                >
+                                  <circle cx="5.5" cy="3.5" r="1.25" />
+                                  <circle cx="10.5" cy="3.5" r="1.25" />
+                                  <circle cx="5.5" cy="8" r="1.25" />
+                                  <circle cx="10.5" cy="8" r="1.25" />
+                                  <circle cx="5.5" cy="12.5" r="1.25" />
+                                  <circle cx="10.5" cy="12.5" r="1.25" />
+                                </svg>
+                              </span>
+                            )}
+
+                            {form.steps.length > 1 ? (
+                              <label
+                                className="inline-flex items-center shrink-0"
+                                title="ជ្រើសលេខរៀងដើម្បីប្ដូរទីតាំងសារភ្លាមៗ (ឧ. ទី 3 → ទី 1)"
+                              >
+                                <span className="sr-only">ប្ដូរទីតាំងជំហានទី {index + 1}</span>
+                                <select
+                                  value={index}
+                                  onChange={(e) => {
+                                    const nextIdx = Number(e.target.value);
+                                    if (Number.isInteger(nextIdx)) {
+                                      moveStepToIndex(index, nextIdx);
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white border border-purple-500 text-xs font-bold cursor-pointer focus:outline-none focus:ring-2 focus:ring-purple-300"
+                                  aria-label={`ប្ដូរទីតាំងលំដាប់សារ ទី ${index + 1}`}
+                                >
+                                  {form.steps.map((optStep, optIdx) => (
+                                    <option
+                                      key={optStep.id}
+                                      value={optIdx}
+                                      className="bg-white text-slate-900 font-semibold"
+                                    >
+                                      ទី {optIdx + 1}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-lg bg-purple-600 text-white text-xs font-bold shrink-0">
+                                ទី {index + 1}
+                              </span>
+                            )}
 
                             <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 gap-0.5">
                               {(['text', 'image', 'audio', 'video'] as ChatBotStepType[]).map(
@@ -1171,7 +1345,7 @@ export function ChatBotsView({
                               type="button"
                               disabled={index === 0}
                               onClick={() => moveStep(index, -1)}
-                              className="px-2 py-1 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-35"
+                              className="px-2 py-1 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                               title="រំកិលឡើងលើ"
                               aria-label="រំកិលឡើងលើ"
                             >
@@ -1181,7 +1355,7 @@ export function ChatBotsView({
                               type="button"
                               disabled={index === form.steps.length - 1}
                               onClick={() => moveStep(index, 1)}
-                              className="px-2 py-1 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-35"
+                              className="px-2 py-1 text-xs font-bold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                               title="រំកិលចុះក្រោម"
                               aria-label="រំកិលចុះក្រោម"
                             >
