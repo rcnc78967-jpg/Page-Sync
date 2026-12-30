@@ -17,6 +17,7 @@ import {
 } from './oauthHelpers.ts';
 import {
   exchangeForLongLivedToken,
+  fetchCustomerProfilePicsBatch,
   fetchDailyPageMetrics,
   fetchInteractionThread,
   fetchManagedAssets,
@@ -1566,6 +1567,47 @@ export function createApiApp() {
     } catch {
       res.json({ ok: false });
     }
+  });
+
+  // 8c. Cached batch lookup for Messenger customer profile pictures (rate-limit-safe)
+  app.post('/api/facebook/customer-profiles', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+
+    const body = req.body as {
+      fbPageId?: unknown;
+      psids?: unknown;
+      forceRefresh?: unknown;
+    };
+    const fbPageId = typeof body.fbPageId === 'string' ? body.fbPageId.trim() : '';
+    const rawPsids = Array.isArray(body.psids) ? body.psids : [];
+    const psids = rawPsids
+      .filter((x): x is string => typeof x === 'string')
+      .map((x) => x.trim())
+      .filter((x) => NUMERIC_ID_REGEX.test(x))
+      .slice(0, 20);
+    const forceRefresh = Boolean(body.forceRefresh);
+
+    if (!NUMERIC_ID_REGEX.test(fbPageId) || psids.length === 0) {
+      res.json({ profiles: {}, cachedCount: 0, fetchedCount: 0, rateLimited: false });
+      return;
+    }
+
+    const authResult = await resolveAuthorizedPageSecret(req, fbPageId);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+
+    const result = await fetchCustomerProfilePicsBatch({
+      fbPageId,
+      pageAccessToken: authResult.pageSecret.pageAccessToken,
+      psids,
+      forceRefresh,
+    });
+    res.json(result);
   });
 
   // 9. Cloudinary direct signed upload status & signature routes

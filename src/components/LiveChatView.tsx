@@ -31,6 +31,7 @@ import {
   Video3D,
 } from './Icons3D';
 import {
+  fetchFacebookCustomerProfiles,
   fetchFacebookThread,
   sendFacebookReply,
   sendMessengerTypingAction,
@@ -38,6 +39,12 @@ import {
   type ThreadDetailResult,
   type ThreadMessage,
 } from '../lib/facebookApi';
+import {
+  getAllCachedProfilePicsSnapshot,
+  getCachedProfilePic,
+  markProfilePicExpired,
+  setCachedProfilePics,
+} from '../lib/profilePicCache';
 import {
   QUICK_EMOJIS,
   botAppliesToPage,
@@ -155,6 +162,50 @@ function getInitials(name: string): string {
     return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
   }
   return clean.slice(0, 2).toUpperCase();
+}
+
+function CustomerAvatar({
+  name,
+  src,
+  sizeClass,
+  textClass,
+  onError,
+}: {
+  name: string;
+  src?: string | null;
+  sizeClass: string;
+  textClass: string;
+  onError?: () => void;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const showImage = Boolean(src && src.startsWith('https://') && failedSrc !== src);
+
+  if (showImage && src) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => {
+          setFailedSrc(src);
+          onError?.();
+        }}
+        className={`${sizeClass} rounded-full object-cover bg-slate-200 shadow-xs shrink-0`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${sizeClass} rounded-full bg-gradient-to-br ${getAvatarGradient(
+        name,
+      )} text-white font-semibold ${textClass} flex items-center justify-center shadow-xs shrink-0`}
+    >
+      {getInitials(name)}
+    </div>
+  );
 }
 
 function formatShortTime(isoOrDate: string, fallbackDate: string): string {
@@ -597,6 +648,113 @@ export function LiveChatView({
   const displayPageName = activePage?.name || activeInteraction?.pageName || 'Facebook Page';
   const canDirectChatAny = fbConnected || vaultPageIds.length > 0;
   const canAccessPage = fbConnected || (Boolean(fbPageId) && vaultPageIds.includes(fbPageId));
+
+  // Cached customer profile pictures (persistent localStorage + server 6h/24h cache)
+  const [avatarMap, setAvatarMap] = useState<Record<string, string | null>>(() =>
+    getAllCachedProfilePicsSnapshot(),
+  );
+  const avatarRequestedRef = useRef<Set<string>>(new Set());
+
+  const handleAvatarError = useCallback(
+    (targetFbPageId: string, psid: string) => {
+      if (!targetFbPageId || !/^\d{5,32}$/.test(psid)) return;
+      const canFetch = fbConnected || vaultPageIds.includes(targetFbPageId);
+      if (!canFetch) return;
+      const shouldRetry = markProfilePicExpired(targetFbPageId, psid);
+      const key = `${targetFbPageId}:${psid}`;
+      setAvatarMap((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      if (!shouldRetry) return;
+      void fetchFacebookCustomerProfiles({
+        fbPageId: targetFbPageId,
+        psids: [psid],
+        forceRefresh: true,
+      })
+        .then((res) => {
+          setCachedProfilePics(targetFbPageId, res.profiles);
+          setAvatarMap((prev) => {
+            const next = { ...prev };
+            for (const [id, url] of Object.entries(res.profiles)) {
+              next[`${targetFbPageId}:${id}`] = url;
+            }
+            return next;
+          });
+        })
+        .catch(() => {
+          // Keep initials fallback silently
+        });
+    },
+    [fbConnected, vaultPageIds],
+  );
+
+  // Lazy batch-load uncached customer avatars for visible threads only (never inside polling loops)
+  useEffect(() => {
+    if (!canDirectChatAny) return;
+    const candidates = filteredThreads.slice(0, 20);
+    if (selectedThread && !candidates.some((t) => t.key === selectedThread.key)) {
+      candidates.push(selectedThread);
+    }
+
+    const missingByPage = new Map<string, string[]>();
+    for (const item of candidates) {
+      const targetPage = pagesById.get(item.latest.pageId);
+      const targetFbPageId = targetPage?.fbPageId || item.latest.fbPageId || '';
+      const psid = (item.latest.actorId || '').trim();
+      if (!targetFbPageId || !/^\d{5,32}$/.test(psid)) continue;
+      if (!fbConnected && !vaultPageIds.includes(targetFbPageId)) continue;
+
+      const cacheKey = `${targetFbPageId}:${psid}`;
+      if (avatarRequestedRef.current.has(cacheKey)) continue;
+      const cached = getCachedProfilePic(targetFbPageId, psid);
+      if (cached.hit) continue;
+
+      const list = missingByPage.get(targetFbPageId) ?? [];
+      if (!list.includes(psid) && list.length < 20) {
+        list.push(psid);
+        missingByPage.set(targetFbPageId, list);
+      }
+    }
+
+    if (missingByPage.size === 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      for (const [targetFbPageId, psids] of missingByPage.entries()) {
+        for (const psid of psids) {
+          avatarRequestedRef.current.add(`${targetFbPageId}:${psid}`);
+        }
+        void fetchFacebookCustomerProfiles({
+          fbPageId: targetFbPageId,
+          psids,
+        })
+          .then((res) => {
+            if (cancelled) return;
+            if (Object.keys(res.profiles).length > 0) {
+              setCachedProfilePics(targetFbPageId, res.profiles);
+              setAvatarMap((prev) => {
+                const next = { ...prev };
+                for (const [id, url] of Object.entries(res.profiles)) {
+                  next[`${targetFbPageId}:${id}`] = url;
+                }
+                return next;
+              });
+            }
+          })
+          .catch(() => {
+            // Silently keep initials fallback
+          });
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [filteredThreads, selectedThread, pagesById, fbConnected, vaultPageIds, canDirectChatAny]);
 
   const loadThread = useCallback(
     async (silent = false) => {
@@ -1358,6 +1516,11 @@ export function LiveChatView({
               {filteredThreads.map((item) => {
                 const isSelected = item.key === selectedThreadKey;
                 const unread = !item.isReplied;
+                const itemPage = pagesById.get(item.latest.pageId);
+                const itemFbPageId = itemPage?.fbPageId || item.latest.fbPageId || '';
+                const itemPsid = (item.latest.actorId || '').trim();
+                const itemAvatarUrl =
+                  itemFbPageId && itemPsid ? avatarMap[`${itemFbPageId}:${itemPsid}`] ?? null : null;
                 return (
                   <li key={item.key}>
                     <button
@@ -1370,13 +1533,13 @@ export function LiveChatView({
                       }`}
                     >
                       <div className="relative shrink-0">
-                        <div
-                          className={`w-12 h-12 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                            item.customerName,
-                          )} text-white font-semibold text-sm flex items-center justify-center shadow-xs`}
-                        >
-                          {getInitials(item.customerName)}
-                        </div>
+                        <CustomerAvatar
+                          name={item.customerName}
+                          src={itemAvatarUrl}
+                          sizeClass="w-12 h-12"
+                          textClass="text-sm"
+                          onError={() => handleAvatarError(itemFbPageId, itemPsid)}
+                        />
                         {unread && (
                           <span
                             className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#0084FF] ring-2 ring-white"
@@ -1472,13 +1635,19 @@ export function LiveChatView({
                 </button>
 
                 <div className="relative shrink-0">
-                  <div
-                    className={`w-10 h-10 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                      selectedThread.customerName,
-                    )} text-white font-semibold text-xs flex items-center justify-center`}
-                  >
-                    {getInitials(selectedThread.customerName)}
-                  </div>
+                  <CustomerAvatar
+                    name={selectedThread.customerName}
+                    src={
+                      fbPageId && activeInteraction.actorId
+                        ? avatarMap[`${fbPageId}:${activeInteraction.actorId.trim()}`] ?? null
+                        : null
+                    }
+                    sizeClass="w-10 h-10"
+                    textClass="text-xs"
+                    onError={() =>
+                      handleAvatarError(fbPageId, (activeInteraction.actorId || '').trim())
+                    }
+                  />
                   {!selectedThread.isReplied && (
                     <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
                   )}
@@ -1591,13 +1760,23 @@ export function LiveChatView({
                         {!isOutgoing && (
                           <div className="w-7 h-7 shrink-0">
                             {!sameNext && (
-                              <div
-                                className={`w-7 h-7 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                                  selectedThread.customerName,
-                                )} text-white text-[10px] font-semibold flex items-center justify-center`}
-                              >
-                                {getInitials(selectedThread.customerName)}
-                              </div>
+                              <CustomerAvatar
+                                name={selectedThread.customerName}
+                                src={
+                                  fbPageId && activeInteraction.actorId
+                                    ? avatarMap[`${fbPageId}:${activeInteraction.actorId.trim()}`] ??
+                                      null
+                                    : null
+                                }
+                                sizeClass="w-7 h-7"
+                                textClass="text-[10px]"
+                                onError={() =>
+                                  handleAvatarError(
+                                    fbPageId,
+                                    (activeInteraction.actorId || '').trim(),
+                                  )
+                                }
+                              />
                             )}
                           </div>
                         )}

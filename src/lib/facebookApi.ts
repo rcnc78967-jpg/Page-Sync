@@ -438,3 +438,32 @@ export async function fetchFacebookRateLimit(probe = false): Promise<MetaRateLim
   return body;
 }
 
+export interface CustomerProfilesResponse {
+  profiles: Record<string, string | null>;
+  cachedCount: number;
+  fetchedCount: number;
+  rateLimited: boolean;
+}
+
+export async function fetchFacebookCustomerProfiles(params: {
+  fbPageId: string;
+  psids: string[];
+  forceRefresh?: boolean;
+}): Promise<CustomerProfilesResponse> {
+  const authHeaders = await buildOptionalAuthHeaders();
+  const resp = await fetch('/api/facebook/customer-profiles', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
+    body: JSON.stringify(params),
+  });
+  const body = await safeReadJson<CustomerProfilesResponse & { error?: string }>(
+    resp,
+    'ម៉ាស៊ីនមេមិនឆ្លើយតបជាទម្រង់ JSON (/api/facebook/customer-profiles)។',
+  );
+  if (!resp.ok) {
+    throw new Error(body.error || 'មិនអាចទាញរូបភាព Profile អតិថិជនបានទេ។');
+  }
+  return body;
+}
+
