@@ -55,6 +55,7 @@ import {
 import {
   getDateRangeBounds,
   getDaysCountForRange,
+  getInteractionEffectiveDate,
   type DateRangeKey,
 } from '../lib/dateUtils';
 import { buildVoiceCacheKey } from '../lib/voiceCache';
@@ -492,7 +493,8 @@ export function LiveChatView({
     const grouped = new Map<string, PageInteraction[]>();
     for (const item of interactions) {
       if (item.interactionType !== 'chat') continue;
-      if (item.date < start || item.date > end) continue;
+      const effDate = getInteractionEffectiveDate(item);
+      if (effDate < start || effDate > end) continue;
       if (selectedPageId !== 'all' && item.pageId !== selectedPageId) continue;
 
       const actorKey = item.actorId || item.actorName || item.id;

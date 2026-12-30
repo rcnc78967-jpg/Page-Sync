@@ -211,6 +211,12 @@ function buildInteractionId(pageId: string, externalId: string): string {
   return `${pageId}_${externalId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 }
 
+function parseIsoMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 function toLocalDateKey(iso: string): string {
   const ms = Date.parse(iso);
   const safeMs = Number.isNaN(ms) ? Date.now() : ms;
@@ -350,8 +356,12 @@ export async function persistWebhookEventsToSupabase(
             ? sanitizeText(ev.actorName, 120)
             : 'អតិថិជន Messenger';
 
+        const evOccurredMs = parseIsoMs(occurredAt);
+        const existingRepliedMs = parseIsoMs(existing?.replied_at);
         const existingIsNewerReply =
-          !isReply && Boolean(existing?.replied_at && existing.replied_at > occurredAt);
+          !isReply && Boolean(existing?.replied_at && existingRepliedMs > evOccurredMs);
+        const isNewerCustomerAfterReply =
+          !isReply && Boolean(existing?.replied_at && evOccurredMs > existingRepliedMs);
 
         const nextMessage = isReply
           ? existing?.message || msgText
@@ -362,14 +372,24 @@ export async function persistWebhookEventsToSupabase(
         const nextPermalink = permalinkUrl || existing?.permalink_url || '';
         const nextResponderId = isReply
           ? (ev.responderId || ev.fbPageId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
-          : existing?.responder_id || '';
+          : isNewerCustomerAfterReply
+            ? ''
+            : existing?.responder_id || '';
         const nextResponderName = isReply
           ? sanitizeText(ev.responderName || 'Page', 120)
-          : existing?.responder_name || '';
-        const nextReplyMessage = isReply ? replyText : existing?.reply_message || '';
+          : isNewerCustomerAfterReply
+            ? ''
+            : existing?.responder_name || '';
+        const nextReplyMessage = isReply
+          ? replyText
+          : isNewerCustomerAfterReply
+            ? ''
+            : existing?.reply_message || '';
         const nextRepliedAt = isReply
           ? sanitizeText(ev.repliedAt || occurredAt, 40)
-          : existing?.replied_at || '';
+          : isNewerCustomerAfterReply
+            ? ''
+            : existing?.replied_at || '';
         const nextMediaType = mediaType || sanitizeMediaType(existing?.media_type);
         const nextMediaUrl = mediaUrl || existing?.media_url || '';
         const nextLatestSenderRole: 'customer' | 'responder' =
@@ -380,11 +400,23 @@ export async function persistWebhookEventsToSupabase(
             ? existing?.latest_sender_name || existing?.responder_name || 'Page'
             : resolvedActorName;
 
+        const rawEventDateKey = toLocalDateKey(
+          isReply ? nextRepliedAt || occurredAt : nextOccurredAt || occurredAt,
+        );
+        const eventDateKey = DATE_PATTERN.test(rawEventDateKey)
+          ? rawEventDateKey
+          : toLocalDateKey(new Date().toISOString());
+        const nextDate =
+          existing?.date && DATE_PATTERN.test(existing.date) && existing.date > eventDateKey
+            ? existing.date
+            : eventDateKey;
+
         if (existing) {
           const unchanged =
             existing.actor_name === resolvedActorName &&
             (existing.actor_id || '') === (actorId || existing.actor_id || '') &&
             (existing.message || '') === nextMessage &&
+            existing.date === nextDate &&
             (existing.occurred_at || '') === nextOccurredAt &&
             (existing.permalink_url || '') === nextPermalink &&
             existing.page_name === page.name &&
@@ -408,6 +440,7 @@ export async function persistWebhookEventsToSupabase(
               actor_id: actorId || existing.actor_id || '',
               actor_name: resolvedActorName,
               message: nextMessage,
+              date: nextDate,
               occurred_at: nextOccurredAt,
               permalink_url: nextPermalink,
               page_name: page.name,

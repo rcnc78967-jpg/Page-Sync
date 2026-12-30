@@ -23,6 +23,7 @@ import {
   formatNumber,
   getDateRangeBounds,
   getDaysCountForRange,
+  getInteractionEffectiveDate,
   getTodayDateString,
   type DateRangeKey,
 } from '../lib/dateUtils';
@@ -140,7 +141,10 @@ export function AutoResponderReportView({
     const today = getTodayDateString();
     let count = 0;
     for (const item of interactions) {
-      if (item.date === today && item.externalId.startsWith('chat_psid_')) {
+      if (
+        getInteractionEffectiveDate(item) === today &&
+        item.externalId.startsWith('chat_psid_')
+      ) {
         count += 1;
       }
     }
@@ -166,12 +170,13 @@ export function AutoResponderReportView({
   const filteredInteractions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return interactions.filter((item) => {
-      if (item.date < start || item.date > end) return false;
+      const effDate = getInteractionEffectiveDate(item);
+      if (effDate < start || effDate > end) return false;
       if (selectedPageId !== 'all' && item.pageId !== selectedPageId) return false;
       if (q) {
         const displayPage = pagesById.get(item.pageId)?.name ?? item.pageName;
         const hay =
-          `${item.actorName} ${item.responderName} ${item.replyToName} ${item.message} ${item.replyMessage} ${displayPage} ${item.date}`.toLowerCase();
+          `${item.actorName} ${item.responderName} ${item.replyToName} ${item.message} ${item.replyMessage} ${displayPage} ${effDate}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -269,7 +274,7 @@ export function AutoResponderReportView({
           latestResponderName: responderReal,
           latestReplyToName: item.replyToName || '',
           latestOccurredAt: timeVal,
-          latestDate: item.date,
+          latestDate: getInteractionEffectiveDate(item),
           latestPermalink: item.permalinkUrl,
           latestItem: item,
         });
@@ -280,7 +285,7 @@ export function AutoResponderReportView({
         const existingTimeVal = existing.latestOccurredAt || existing.latestDate;
         if (timeVal > existingTimeVal) {
           existing.latestOccurredAt = timeVal;
-          existing.latestDate = item.date;
+          existing.latestDate = getInteractionEffectiveDate(item);
           existing.latestItem = item;
           if (item.message) existing.latestMessage = item.message;
           if (responderReal) existing.latestResponderName = responderReal;

@@ -21,6 +21,7 @@ import {
   formatNumber,
   getDateRangeBounds,
   getDaysCountForRange,
+  getInteractionEffectiveDate,
   getTodayDateString,
   type DateRangeKey,
 } from '../lib/dateUtils';
@@ -135,7 +136,8 @@ export function OverviewView({
 
   const filteredInteractions = useMemo(() => {
     return interactions.filter((item) => {
-      if (item.date < start || item.date > end) return false;
+      const effDate = getInteractionEffectiveDate(item);
+      if (effDate < start || effDate > end) return false;
       if (selectedPageId !== 'all' && item.pageId !== selectedPageId) return false;
       return true;
     });

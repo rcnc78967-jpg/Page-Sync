@@ -265,6 +265,7 @@ function mergeWebhookInteractions(
           ...existing,
           actorName: resolvedActorName,
           message: wh.message || existing.message,
+          date: wh.date && wh.date > existing.date ? wh.date : existing.date,
           responderId: wh.responderId || existing.responderId,
           responderName: wh.responderName || existing.responderName,
           replyMessage: wh.replyMessage || existing.replyMessage,

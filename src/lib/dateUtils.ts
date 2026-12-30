@@ -82,3 +82,40 @@ export function formatDisplayDateTime(isoStr: string, fallbackDate: string): str
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat('en-US').format(value);
 }
+
+export function shiftDateString(dateStr: string, deltaDays: number): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return getTodayDateString();
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate(),
+  ).padStart(2, '0')}`;
+}
+
+export function getLocalDateStringFromIso(
+  isoStr: string | null | undefined,
+  fallbackDate = '',
+): string {
+  if (!isoStr) return fallbackDate;
+  const ms = Date.parse(isoStr);
+  if (Number.isNaN(ms)) return fallbackDate;
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate(),
+  ).padStart(2, '0')}`;
+}
+
+export function getInteractionEffectiveDate(item: {
+  date: string;
+  occurredAt?: string | null;
+  repliedAt?: string | null;
+}): string {
+  let best = item.date || '';
+  const occurredDate = getLocalDateStringFromIso(item.occurredAt, '');
+  if (occurredDate && occurredDate > best) best = occurredDate;
+  const repliedDate = getLocalDateStringFromIso(item.repliedAt, '');
+  if (repliedDate && repliedDate > best) best = repliedDate;
+  return best;
+}
+

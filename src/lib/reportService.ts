@@ -20,6 +20,12 @@ import {
   type SyncSource,
 } from '../types/report';
 import type { SyncedPageInteraction, SyncedPageMetric } from './facebookApi';
+import {
+  getInteractionEffectiveDate,
+  getLocalDateStringFromIso,
+  getTodayDateString,
+  shiftDateString,
+} from './dateUtils';
 
 export type Unsubscribe = () => void;
 
@@ -235,12 +241,23 @@ function sortDailyReports(items: DailyReport[]): DailyReport[] {
   });
 }
 
+function parseActivityMs(item: { date: string; occurredAt?: string; repliedAt?: string }): number {
+  const occMs = item.occurredAt ? Date.parse(item.occurredAt) : Number.NaN;
+  const repMs = item.repliedAt ? Date.parse(item.repliedAt) : Number.NaN;
+  const best = Math.max(Number.isNaN(occMs) ? 0 : occMs, Number.isNaN(repMs) ? 0 : repMs);
+  if (best > 0) return best;
+  const dateMs = item.date ? Date.parse(`${item.date}T00:00:00`) : Number.NaN;
+  return Number.isNaN(dateMs) ? 0 : dateMs;
+}
+
 function sortPageInteractions(items: PageInteraction[]): PageInteraction[] {
   return items.sort((a, b) => {
-    if (a.date !== b.date) return b.date.localeCompare(a.date);
-    const aTime = a.repliedAt && a.repliedAt > a.occurredAt ? a.repliedAt : a.occurredAt;
-    const bTime = b.repliedAt && b.repliedAt > b.occurredAt ? b.repliedAt : b.occurredAt;
-    return bTime.localeCompare(aTime);
+    const aMs = parseActivityMs(a);
+    const bMs = parseActivityMs(b);
+    if (aMs !== bMs) return bMs - aMs;
+    const aDate = getInteractionEffectiveDate(a);
+    const bDate = getInteractionEffectiveDate(b);
+    return bDate.localeCompare(aDate);
   });
 }
 
@@ -391,12 +408,19 @@ export function subscribePageInteractions(
 
   let active = true;
   const maxDocs = getLimitForRangeDays(options.rangeDays);
+  const safeMinDate = SCHEMA_LIMITS.DATE_PATTERN.test(options.minDate)
+    ? options.minDate
+    : getTodayDateString();
+  // Widen by 1 day in the DB query so UTC ISO timestamps near midnight in UTC+7 (Cambodia)
+  // and previously stuck rows with an old `date` column are never dropped by PostgREST.
+  const widenedDate = shiftDateString(safeMinDate, -1);
   const load = async () => {
     const { data, error } = await supabase!
       .from(INTERACTIONS_TABLE)
       .select('*')
       .eq('owner_id', uid)
-      .gte('date', options.minDate)
+      .or(`date.gte.${safeMinDate},occurred_at.gte.${widenedDate},replied_at.gte.${widenedDate}`)
+      .order('occurred_at', { ascending: false })
       .order('date', { ascending: false })
       .limit(maxDocs);
     if (!active) return;
@@ -415,8 +439,17 @@ export function subscribePageInteractions(
   const debounced = createDebouncedRefetch(load, 150);
   void load();
 
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      debounced.trigger();
+    }
+  };
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
   const channel = supabase
-    .channel(`interactions_${uid}_${options.minDate}`)
+    .channel(`interactions_${uid}_${safeMinDate}`)
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: INTERACTIONS_TABLE, filter: `owner_id=eq.${uid}` },
@@ -427,6 +460,9 @@ export function subscribePageInteractions(
   return () => {
     active = false;
     debounced.cancel();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
     void supabase!.removeChannel(channel);
   };
 }
@@ -803,6 +839,15 @@ export async function applySyncedInteractionsToFirestore(
         const whTime = item.repliedAt || item.occurredAt || '';
         const baseTime = String(batchCanonical['replied_at'] || batchCanonical['occurred_at'] || '');
         if (whTime > baseTime) {
+          const prevDate = String(batchCanonical['date'] || '');
+          const nextDate = getInteractionEffectiveDate({
+            date: item.date > prevDate ? item.date : prevDate,
+            occurredAt: item.occurredAt,
+            repliedAt: item.repliedAt,
+          });
+          if (SCHEMA_LIMITS.DATE_PATTERN.test(nextDate)) {
+            batchCanonical['date'] = nextDate;
+          }
           if (item.latestSenderRole === 'customer') {
             batchCanonical['message'] =
               sanitizeText(item.message || '', SCHEMA_LIMITS.NOTE_MAX) || batchCanonical['message'];
@@ -896,6 +941,15 @@ export async function applySyncedInteractionsToFirestore(
       SCHEMA_LIMITS.ACTOR_NAME_MAX,
     );
 
+    const candidateDates = [
+      existing?.date || '',
+      existingCanonicalForId?.date || '',
+      item.date,
+      getLocalDateStringFromIso(occurredAt, ''),
+      getLocalDateStringFromIso(repliedAt, ''),
+    ].filter((d) => SCHEMA_LIMITS.DATE_PATTERN.test(d));
+    const resolvedDate = candidateDates.sort().pop() || item.date;
+
     const row: Record<string, unknown> = {
       id: interactionId,
       owner_id: uid,
@@ -907,7 +961,7 @@ export async function applySyncedInteractionsToFirestore(
       actor_id: actorId,
       actor_name: actorName,
       message,
-      date: existingCanonicalForId?.date || item.date,
+      date: resolvedDate,
       occurred_at: occurredAt,
       permalink_url: permalinkUrl,
       responder_id: responderId,
@@ -930,6 +984,13 @@ export async function applySyncedInteractionsToFirestore(
           const orphanTime = orphan.repliedAt || orphan.occurredAt || '';
           const prepTime = String(row['replied_at'] || row['occurred_at'] || '');
           if (orphanTime > prepTime) {
+            const orphanBestDate = getInteractionEffectiveDate(orphan);
+            if (
+              SCHEMA_LIMITS.DATE_PATTERN.test(orphanBestDate) &&
+              orphanBestDate > String(row['date'] || '')
+            ) {
+              row['date'] = orphanBestDate;
+            }
             if (orphan.latestSenderRole === 'customer') {
               row['message'] = orphan.message || row['message'];
               row['occurred_at'] = orphan.occurredAt || row['occurred_at'];
@@ -956,6 +1017,7 @@ export async function applySyncedInteractionsToFirestore(
       existing.actorName === row['actor_name'] &&
       existing.actorId === row['actor_id'] &&
       existing.message === row['message'] &&
+      existing.date === row['date'] &&
       existing.occurredAt === row['occurred_at'] &&
       existing.permalinkUrl === row['permalink_url'] &&
       existing.pageName === row['page_name'] &&
@@ -1062,21 +1124,29 @@ export async function recordInteractionReply(
     SCHEMA_LIMITS.LAST_SYNCED_MAX,
   );
 
+  const updatePayload: Record<string, unknown> = {
+    responder_id: responderId,
+    responder_name: responderName,
+    reply_message: replyMessage,
+    replied_at: repliedAt,
+    message: replyMessage,
+    media_type: '',
+    media_url: '',
+    media_preview_url: '',
+    media_name: '',
+    latest_sender_role: 'responder',
+    latest_sender_name: responderName,
+  };
+  if (!reply.preserveExistingRepliedAt) {
+    const replyDateKey = getLocalDateStringFromIso(repliedAt, '');
+    if (SCHEMA_LIMITS.DATE_PATTERN.test(replyDateKey)) {
+      updatePayload['date'] = replyDateKey;
+    }
+  }
+
   const { error } = await sb
     .from(INTERACTIONS_TABLE)
-    .update({
-      responder_id: responderId,
-      responder_name: responderName,
-      reply_message: replyMessage,
-      replied_at: repliedAt,
-      message: replyMessage,
-      media_type: '',
-      media_url: '',
-      media_preview_url: '',
-      media_name: '',
-      latest_sender_role: 'responder',
-      latest_sender_name: responderName,
-    })
+    .update(updatePayload)
     .eq('id', interactionId);
 
   if (error) handleFirestoreError(error, OperationType.UPDATE, `${INTERACTIONS_TABLE}/${interactionId}`);

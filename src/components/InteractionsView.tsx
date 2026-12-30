@@ -22,6 +22,7 @@ import {
   formatNumber,
   getDateRangeBounds,
   getDaysCountForRange,
+  getInteractionEffectiveDate,
   type DateRangeKey,
 } from '../lib/dateUtils';
 import {
@@ -168,12 +169,13 @@ export function InteractionsView({
   const baseInteractions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return interactions.filter((item) => {
-      if (item.date < start || item.date > end) return false;
+      const effDate = getInteractionEffectiveDate(item);
+      if (effDate < start || effDate > end) return false;
       if (selectedPageId !== 'all' && item.pageId !== selectedPageId) return false;
       if (q) {
         const displayPage = pagesById.get(item.pageId)?.name ?? item.pageName;
         const hay =
-          `${item.actorName} ${item.responderName} ${item.replyToName} ${item.message} ${item.replyMessage} ${displayPage} ${item.date}`.toLowerCase();
+          `${item.actorName} ${item.responderName} ${item.replyToName} ${item.message} ${item.replyMessage} ${displayPage} ${effDate}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;

@@ -20,6 +20,7 @@ import {
   formatNumber,
   getDateRangeBounds,
   getDaysCountForRange,
+  getInteractionEffectiveDate,
   type DateRangeKey,
 } from '../lib/dateUtils';
 import {
@@ -127,8 +128,9 @@ export function PageInteractionsModal({
     if (!page) return [];
     return interactions.filter((item) => {
       if (item.pageId !== page.id) return false;
-      if (specificDate) return item.date === specificDate;
-      return item.date >= start && item.date <= end;
+      const effDate = getInteractionEffectiveDate(item);
+      if (specificDate) return effDate === specificDate;
+      return effDate >= start && effDate <= end;
     });
   }, [interactions, page, specificDate, start, end]);
 

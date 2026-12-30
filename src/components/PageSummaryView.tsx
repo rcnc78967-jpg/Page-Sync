@@ -14,6 +14,7 @@ import {
   formatNumber,
   getDateRangeBounds,
   getDaysCountForRange,
+  getInteractionEffectiveDate,
   getTodayDateString,
   type DateRangeKey,
 } from '../lib/dateUtils';
@@ -127,9 +128,11 @@ export function PageSummaryView({
       const loggedDays = pageReports.length;
       const avgChats = loggedDays > 0 ? Math.round(totalChats / loggedDays) : 0;
       const todayReport = reports.find((r) => r.pageId === page.id && r.date === today);
-      const interactionCount = interactions.filter(
-        (item) => item.pageId === page.id && item.date >= start && item.date <= end,
-      ).length;
+      const interactionCount = interactions.filter((item) => {
+        if (item.pageId !== page.id) return false;
+        const effDate = getInteractionEffectiveDate(item);
+        return effDate >= start && effDate <= end;
+      }).length;
 
       return {
         page,
