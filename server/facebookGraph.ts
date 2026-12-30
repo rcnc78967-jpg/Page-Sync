@@ -1654,6 +1654,143 @@ function parseValidatedMediaDataUrl(
   return { mime: normalizedMime, buffer, ext: mimeToExt(normalizedMime) };
 }
 
+const VIDEO_ATTACHMENT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const VIDEO_ATTACHMENT_CACHE_MAX = 500;
+const videoAttachmentIdCache = new Map<string, { attachmentId: string; cachedAtMs: number }>();
+
+function getCachedVideoAttachmentId(fbPageId: string, videoUrl: string): string | null {
+  const key = `${fbPageId}|${videoUrl}`;
+  const entry = videoAttachmentIdCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAtMs > VIDEO_ATTACHMENT_CACHE_TTL_MS) {
+    videoAttachmentIdCache.delete(key);
+    return null;
+  }
+  return entry.attachmentId;
+}
+
+function setCachedVideoAttachmentId(fbPageId: string, videoUrl: string, attachmentId: string): void {
+  const key = `${fbPageId}|${videoUrl}`;
+  if (videoAttachmentIdCache.size >= VIDEO_ATTACHMENT_CACHE_MAX && !videoAttachmentIdCache.has(key)) {
+    const oldestKey = videoAttachmentIdCache.keys().next().value;
+    if (oldestKey) videoAttachmentIdCache.delete(oldestKey);
+  }
+  videoAttachmentIdCache.set(key, { attachmentId, cachedAtMs: Date.now() });
+}
+
+function deleteCachedVideoAttachmentId(fbPageId: string, videoUrl: string): void {
+  videoAttachmentIdCache.delete(`${fbPageId}|${videoUrl}`);
+}
+
+function isTimeoutOrTransientError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string; code?: string };
+  const name = (e.name || '').toLowerCase();
+  const msg = (e.message || '').toLowerCase();
+  return (
+    name === 'timeouterror' ||
+    name === 'aborterror' ||
+    msg.includes('timeout') ||
+    msg.includes('aborted') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network') ||
+    msg.includes('econnreset')
+  );
+}
+
+async function uploadReusableVideoAttachment(params: {
+  fbPageId: string;
+  pageAccessToken: string;
+  videoUrl: string;
+}): Promise<{ attachmentId: string; timedOut: boolean; error?: Error }> {
+  const { fbPageId, pageAccessToken, videoUrl } = params;
+  const attachUrl = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/message_attachments?${new URLSearchParams({
+    access_token: pageAccessToken,
+  }).toString()}`;
+  const timeouts = [28000, 22000];
+  let lastError: Error | undefined;
+  let sawTimeout = false;
+
+  for (let attempt = 0; attempt < timeouts.length; attempt += 1) {
+    try {
+      const resp = await fetch(attachUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: {
+            attachment: {
+              type: 'video',
+              payload: {
+                url: videoUrl,
+                is_reusable: true,
+              },
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(timeouts[attempt]),
+      });
+      const data = (await resp.json()) as {
+        attachment_id?: string;
+        error?: { message?: string; code?: number };
+      };
+      if (!resp.ok || data.error || !data.attachment_id) {
+        const code = data.error?.code;
+        const errMsg = data.error?.message || 'មិនអាច Upload វីដេអូទៅ Messenger បានទេ។';
+        lastError = new Error(code ? `(#${code}) ${errMsg}` : errMsg);
+        // Retry only on transient HTTP 5xx server errors from Meta
+        if (resp.status >= 500 && attempt + 1 < timeouts.length) {
+          continue;
+        }
+        return { attachmentId: '', timedOut: false, error: lastError };
+      }
+      return { attachmentId: data.attachment_id, timedOut: false };
+    } catch (err) {
+      const transient = isTimeoutOrTransientError(err);
+      if (transient) sawTimeout = true;
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (!transient || attempt + 1 >= timeouts.length) {
+        return { attachmentId: '', timedOut: sawTimeout, error: lastError };
+      }
+    }
+  }
+
+  return { attachmentId: '', timedOut: sawTimeout, error: lastError };
+}
+
+async function sendMessengerVideoByAttachmentId(params: {
+  url: string;
+  recipientId: string;
+  attachmentId: string;
+}): Promise<{ id: string; ok: true } | { ok: false; code?: number; message: string }> {
+  const resp = await fetch(params.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      recipient: { id: params.recipientId },
+      messaging_type: 'RESPONSE',
+      message: {
+        attachment: {
+          type: 'video',
+          payload: { attachment_id: params.attachmentId },
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const data = (await resp.json()) as {
+    message_id?: string;
+    error?: { message?: string; code?: number };
+  };
+  if (!resp.ok || data.error) {
+    return {
+      ok: false,
+      code: data.error?.code,
+      message: data.error?.message || 'មិនអាចផ្ញើវីដេអូទៅ Messenger បានទេ។',
+    };
+  }
+  return { ok: true, id: data.message_id || `media_video_${Date.now()}` };
+}
+
 async function sendMessengerAttachmentPart(params: {
   fbPageId: string;
   pageAccessToken: string;
@@ -1673,6 +1810,87 @@ async function sendMessengerAttachmentPart(params: {
       ? rawSafeHttpsUrl.replace(/\.(webm|ogg|oga|wav|opus|flac)(\?.*)?$/i, '.mp3$2')
       : rawSafeHttpsUrl;
   if (safeHttpsUrl) {
+    if (part.type === 'video') {
+      // 1) Try cached reusable attachment_id first (instant, zero timeout)
+      const cachedId = getCachedVideoAttachmentId(fbPageId, safeHttpsUrl);
+      if (cachedId) {
+        try {
+          const cachedSend = await sendMessengerVideoByAttachmentId({
+            url,
+            recipientId,
+            attachmentId: cachedId,
+          });
+          if (cachedSend.ok) {
+            return { id: cachedSend.id, url: safeHttpsUrl, name: part.name };
+          }
+          // Invalidate expired/invalid attachment_id and re-upload below
+          deleteCachedVideoAttachmentId(fbPageId, safeHttpsUrl);
+        } catch {
+          deleteCachedVideoAttachmentId(fbPageId, safeHttpsUrl);
+        }
+      }
+
+      // 2) Upload via /message_attachments first (duplicate-safe on retry!)
+      const uploaded = await uploadReusableVideoAttachment({
+        fbPageId,
+        pageAccessToken,
+        videoUrl: safeHttpsUrl,
+      });
+      if (uploaded.attachmentId) {
+        setCachedVideoAttachmentId(fbPageId, safeHttpsUrl, uploaded.attachmentId);
+        const sent = await sendMessengerVideoByAttachmentId({
+          url,
+          recipientId,
+          attachmentId: uploaded.attachmentId,
+        });
+        if (!sent.ok) {
+          deleteCachedVideoAttachmentId(fbPageId, safeHttpsUrl);
+          throw new Error(sent.code ? `(#${sent.code}) ${sent.message}` : sent.message);
+        }
+        return { id: sent.id, url: safeHttpsUrl, name: part.name };
+      }
+
+      if (uploaded.timedOut) {
+        throw new Error(
+          'វីដេអូធំ ឬបណ្ដាញ Facebook យឺតពេក (Timeout) — សូមបង្រួមទំហំវីដេអូឱ្យតូចជាង ~10 MB ឬសាកផ្ញើម្ដងទៀត។',
+        );
+      }
+
+      // 3) Fallback to direct URL send if /message_attachments returned a non-timeout error
+      const fallbackResp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipient: { id: recipientId },
+          messaging_type: 'RESPONSE',
+          message: {
+            attachment: {
+              type: 'video',
+              payload: { url: safeHttpsUrl, is_reusable: true },
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const fallbackData = (await fallbackResp.json()) as {
+        message_id?: string;
+        error?: { message?: string; code?: number };
+      };
+      if (!fallbackResp.ok || fallbackData.error) {
+        const code = fallbackData.error?.code;
+        const errMsg =
+          fallbackData.error?.message ||
+          uploaded.error?.message ||
+          'មិនអាចផ្ញើវីដេអូទៅ Messenger បានទេ។';
+        throw new Error(code ? `(#${code}) ${errMsg}` : errMsg);
+      }
+      return {
+        id: fallbackData.message_id || `media_video_${Date.now()}`,
+        url: safeHttpsUrl,
+        name: part.name,
+      };
+    }
+
     const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1686,7 +1904,7 @@ async function sendMessengerAttachmentPart(params: {
           },
         },
       }),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(25000),
     });
     const data = (await resp.json()) as {
       message_id?: string;
@@ -1737,7 +1955,7 @@ async function sendMessengerAttachmentPart(params: {
   const resp = await fetch(url, {
     method: 'POST',
     body: form,
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(35000),
   });
   const data = (await resp.json()) as {
     message_id?: string;
