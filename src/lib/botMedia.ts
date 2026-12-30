@@ -370,3 +370,69 @@ export function getTotalSequenceDelaySeconds(steps: ChatBotStep[]): number {
   return steps.reduce((sum, s) => sum + Math.max(0, Math.round(s.delaySeconds || 0)), 0);
 }
 
+export function getBotPageIds(bot: Pick<ChatBot, 'pageId' | 'pageIds'>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  if (Array.isArray(bot.pageIds) && bot.pageIds.length > 0) {
+    for (const raw of bot.pageIds) {
+      const cleaned = typeof raw === 'string' ? raw.trim() : '';
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        result.push(cleaned);
+      }
+    }
+    return result;
+  }
+  const legacy = (bot.pageId || '').trim();
+  if (legacy) {
+    return [legacy];
+  }
+  return [];
+}
+
+export function botAppliesToPage(
+  bot: Pick<ChatBot, 'pageId' | 'pageIds'>,
+  targetPageId: string,
+): boolean {
+  const ids = getBotPageIds(bot);
+  if (ids.length === 0) return true;
+  if (!targetPageId) return false;
+  return ids.includes(targetPageId);
+}
+
+export function formatBotScopeLabel(
+  bot: Pick<ChatBot, 'pageId' | 'pageIds' | 'pageName'>,
+  pages: Array<{ id: string; name: string }>,
+): { label: string; fullLabel: string; count: number; isGlobal: boolean } {
+  const ids = getBotPageIds(bot);
+  if (ids.length === 0) {
+    return {
+      label: 'គ្រប់ Page',
+      fullLabel: 'គ្រប់ Page ទាំងអស់',
+      count: 0,
+      isGlobal: true,
+    };
+  }
+  const pageNameMap = new Map(pages.map((p) => [p.id, p.name]));
+  const names = ids.map((id, idx) => {
+    const found = pageNameMap.get(id);
+    if (found) return found;
+    if (idx === 0 && bot.pageName) return bot.pageName;
+    return 'Page';
+  });
+  const fullLabel = names.join(', ');
+  if (names.length === 1) {
+    return { label: names[0], fullLabel, count: 1, isGlobal: false };
+  }
+  if (names.length === 2) {
+    return { label: `${names[0]}, ${names[1]}`, fullLabel, count: 2, isGlobal: false };
+  }
+  return {
+    label: `${names[0]}, ${names[1]} +${names.length - 2}`,
+    fullLabel,
+    count: names.length,
+    isGlobal: false,
+  };
+}
+
+

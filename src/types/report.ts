@@ -169,7 +169,8 @@ export interface ChatBotStep {
 export interface ChatBot {
   id: string;
   ownerId: string;
-  pageId: string; // '' means available on all Facebook Pages
+  pageId: string; // '' means available on all Facebook Pages (legacy single-page fallback)
+  pageIds?: string[]; // [] means available on all Pages; 1+ IDs restricts to those specific Pages
   pageName: string;
   title: string;
   category: string;
@@ -191,6 +192,7 @@ export interface ChatBot {
 
 export interface ChatBotInput {
   pageId: string;
+  pageIds?: string[];
   pageName: string;
   title: string;
   category: string;

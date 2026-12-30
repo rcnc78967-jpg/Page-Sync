@@ -210,10 +210,18 @@ function mapChatBotRow(d: Record<string, unknown>): ChatBot {
     url: String(s?.['url'] ?? ''),
     name: String(s?.['name'] ?? ''),
   }));
+  const rawPageId = String(d['page_id'] ?? '').trim();
+  const rawPageIds = Array.isArray(d['page_ids'])
+    ? (d['page_ids'] as unknown[])
+        .map((v) => (typeof v === 'string' ? v.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) : ''))
+        .filter(Boolean)
+    : [];
+  const pageIds = Array.from(new Set(rawPageIds.length > 0 ? rawPageIds : rawPageId ? [rawPageId] : []));
   return {
     id: String(d['id'] ?? ''),
     ownerId: String(d['owner_id'] ?? ''),
-    pageId: String(d['page_id'] ?? ''),
+    pageId: pageIds[0] || '',
+    pageIds,
     pageName: String(d['page_name'] ?? ''),
     title: String(d['title'] ?? ''),
     category: String(d['category'] ?? ''),
@@ -1428,7 +1436,19 @@ function sanitizeChatBotSteps(rawSteps?: ChatBotStep[]): ChatBotStep[] {
 }
 
 function normalizeChatBotRow(input: ChatBotInput) {
-  const pageId = (input.pageId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const incomingIds = Array.isArray(input.pageIds)
+    ? input.pageIds
+    : input.pageId
+      ? [input.pageId]
+      : [];
+  const pageIds = Array.from(
+    new Set(
+      incomingIds
+        .map((raw) => (raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128))
+        .filter(Boolean),
+    ),
+  ).slice(0, 100);
+  const pageId = pageIds[0] || '';
   const title = sanitizeText(input.title, SCHEMA_LIMITS.BOT_TITLE_MAX) || 'Bot';
   const category = sanitizeText(input.category || '', SCHEMA_LIMITS.BOT_CATEGORY_MAX);
   const emoji = sanitizeText(input.emoji || '', SCHEMA_LIMITS.BOT_EMOJI_MAX);
@@ -1465,6 +1485,7 @@ function normalizeChatBotRow(input: ChatBotInput) {
 
   return {
     page_id: pageId,
+    page_ids: pageIds,
     page_name: pageName,
     title,
     category,
@@ -1481,6 +1502,14 @@ function normalizeChatBotRow(input: ChatBotInput) {
     sort_order: sortOrder,
     is_active: isActive,
   };
+}
+
+function isMissingPageIdsColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    (err.code === 'PGRST204' || err.code === '42703') && msg.includes('page_ids')
+  ) || msg.includes("column 'page_ids'") || msg.includes('column "page_ids"');
 }
 
 export function subscribeChatBots(
@@ -1545,6 +1574,21 @@ export async function createChatBot(uid: string, input: ChatBotInput): Promise<s
     owner_id: uid,
     ...payload,
   });
+  if (error && isMissingPageIdsColumnError(error)) {
+    if (payload.page_ids.length > 1) {
+      throw new Error(
+        'មិនទាន់បានបន្ថែមជួរឈរ page_ids ក្នុង Supabase ទេ។ សូម Run SQL: alter table public.chat_bots add column if not exists page_ids text[] not null default \'{}\'::text[]; រួចសាកល្បងម្ដងទៀត។',
+      );
+    }
+    const { page_ids: _omit, ...legacyPayload } = payload;
+    const retry = await sb.from(CHAT_BOTS_TABLE).insert({
+      id,
+      owner_id: uid,
+      ...legacyPayload,
+    });
+    if (retry.error) handleFirestoreError(retry.error, OperationType.CREATE, `${CHAT_BOTS_TABLE}/${id}`);
+    return id;
+  }
   if (error) handleFirestoreError(error, OperationType.CREATE, `${CHAT_BOTS_TABLE}/${id}`);
   return id;
 }
@@ -1553,6 +1597,17 @@ export async function updateChatBot(botId: string, input: ChatBotInput): Promise
   const sb = requireSupabase();
   const payload = normalizeChatBotRow(input);
   const { error } = await sb.from(CHAT_BOTS_TABLE).update(payload).eq('id', botId);
+  if (error && isMissingPageIdsColumnError(error)) {
+    if (payload.page_ids.length > 1) {
+      throw new Error(
+        'មិនទាន់បានបន្ថែមជួរឈរ page_ids ក្នុង Supabase ទេ។ សូម Run SQL: alter table public.chat_bots add column if not exists page_ids text[] not null default \'{}\'::text[]; រួចសាកល្បងម្ដងទៀត។',
+      );
+    }
+    const { page_ids: _omit, ...legacyPayload } = payload;
+    const retry = await sb.from(CHAT_BOTS_TABLE).update(legacyPayload).eq('id', botId);
+    if (retry.error) handleFirestoreError(retry.error, OperationType.UPDATE, `${CHAT_BOTS_TABLE}/${botId}`);
+    return;
+  }
   if (error) handleFirestoreError(error, OperationType.UPDATE, `${CHAT_BOTS_TABLE}/${botId}`);
 }
 

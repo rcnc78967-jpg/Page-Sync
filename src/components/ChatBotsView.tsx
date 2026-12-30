@@ -22,11 +22,14 @@ import {
   BOT_ICON_EMOJIS,
   QUICK_EMOJIS,
   STEP_DELAY_PRESETS,
+  botAppliesToPage,
   compressImageToDataUrl,
   createEmptyBotStep,
   estimateStepsBytes,
+  formatBotScopeLabel,
   formatBytesKb,
   formatDelayKhmer,
+  getBotPageIds,
   getBotSteps,
   getTotalSequenceDelaySeconds,
   isValidHttpsUrl,
@@ -57,7 +60,7 @@ interface ChatBotsViewProps {
 }
 
 interface BotFormState {
-  pageId: string;
+  pageIds: string[]; // [] means available on all Facebook Pages
   title: string;
   category: string;
   emoji: string;
@@ -68,7 +71,7 @@ interface BotFormState {
 
 function emptyForm(sortOrder: number): BotFormState {
   return {
-    pageId: '',
+    pageIds: [],
     title: '',
     category: 'ស្វាគមន៍',
     emoji: '🤖',
@@ -81,7 +84,7 @@ function emptyForm(sortOrder: number): BotFormState {
 function botToForm(bot: ChatBot): BotFormState {
   const existingSteps = getBotSteps(bot);
   return {
-    pageId: bot.pageId || '',
+    pageIds: getBotPageIds(bot),
     title: bot.title,
     category: bot.category || 'ទូទៅ',
     emoji: bot.emoji || '🤖',
@@ -137,6 +140,12 @@ export function ChatBotsView({
   const [recentlyMovedStepId, setRecentlyMovedStepId] = useState<string | null>(null);
   const dragAllowedRef = useRef(false);
   const moveHighlightTimerRef = useRef<number | null>(null);
+  const [formPageScope, setFormPageScope] = useState<'all' | 'selected'>('all');
+  const [assigningBot, setAssigningBot] = useState<ChatBot | null>(null);
+  const [assignPageIds, setAssignPageIds] = useState<string[]>([]);
+  const [assignScope, setAssignScope] = useState<'all' | 'selected'>('all');
+  const [assignSaving, setAssignSaving] = useState(false);
+  const [assignError, setAssignError] = useState<string | null>(null);
 
   const setOneStepError = (stepId: string, message: string | null) => {
     setStepErrors((prev) => {
@@ -208,19 +217,23 @@ export function ChatBotsView({
   const filteredBots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return chatBots.filter((bot) => {
-      if (pageFilter === 'global' && bot.pageId !== '') return false;
-      if (pageFilter !== 'all' && pageFilter !== 'global' && bot.pageId !== pageFilter) return false;
+      const assignedIds = getBotPageIds(bot);
+      if (pageFilter === 'global' && assignedIds.length !== 0) return false;
+      if (pageFilter !== 'all' && pageFilter !== 'global' && !botAppliesToPage(bot, pageFilter)) {
+        return false;
+      }
       if (categoryFilter !== 'all' && (bot.category || 'ទូទៅ') !== categoryFilter) return false;
       if (q) {
         const steps = getBotSteps(bot);
         const stepHay = steps.map((s) => `${s.text} ${s.name}`).join(' ');
+        const scopeInfo = formatBotScopeLabel(bot, pages);
         const hay =
-          `${bot.title} ${bot.category} ${bot.text} ${bot.pageName} ${bot.audioName} ${bot.videoName} ${stepHay}`.toLowerCase();
+          `${bot.title} ${bot.category} ${bot.text} ${bot.pageName} ${scopeInfo.fullLabel} ${bot.audioName} ${bot.videoName} ${stepHay}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [chatBots, pageFilter, categoryFilter, searchQuery]);
+  }, [chatBots, pageFilter, categoryFilter, searchQuery, pages]);
 
   const totalApproxBytes = useMemo(() => estimateStepsBytes(form.steps), [form.steps]);
   const cloudMediaCount = useMemo(
@@ -262,6 +275,7 @@ export function ChatBotsView({
     const next = emptyForm(chatBots.length);
     setEditingBot(null);
     setForm(next);
+    setFormPageScope('all');
     setDelayUnits(initDelayUnits(next.steps));
     setFormError(null);
     setStepErrors({});
@@ -278,6 +292,7 @@ export function ChatBotsView({
     const next = botToForm(bot);
     setEditingBot(bot);
     setForm(next);
+    setFormPageScope(next.pageIds.length > 0 ? 'selected' : 'all');
     setDelayUnits(initDelayUnits(next.steps));
     setFormError(null);
     setStepErrors({});
@@ -286,6 +301,78 @@ export function ChatBotsView({
     setUploadProgress(0);
     setModalOpen(true);
     void fetchCloudinaryStatus().then(setCloudinaryReady);
+  };
+
+  const openAssignPagesModal = (bot: ChatBot) => {
+    const ids = getBotPageIds(bot);
+    setAssigningBot(bot);
+    setAssignPageIds(ids);
+    setAssignScope(ids.length > 0 ? 'selected' : 'all');
+    setAssignError(null);
+  };
+
+  const closeAssignPagesModal = () => {
+    if (assignSaving) return;
+    setAssigningBot(null);
+    setAssignError(null);
+  };
+
+  const toggleFormPageId = (targetId: string) => {
+    setForm((prev) => {
+      const exists = prev.pageIds.includes(targetId);
+      const nextIds = exists
+        ? prev.pageIds.filter((id) => id !== targetId)
+        : [...prev.pageIds, targetId];
+      return { ...prev, pageIds: nextIds };
+    });
+  };
+
+  const toggleAssignPageId = (targetId: string) => {
+    setAssignPageIds((prev) =>
+      prev.includes(targetId) ? prev.filter((id) => id !== targetId) : [...prev, targetId],
+    );
+  };
+
+  const handleSaveAssignedPages = async () => {
+    if (!assigningBot) return;
+    if (assignScope === 'selected' && assignPageIds.length === 0) {
+      setAssignError('សូមជ្រើសរើសយ៉ាងតិច ១ Page ឬជ្រើស «គ្រប់ Page ទាំងអស់»។');
+      return;
+    }
+    const finalPageIds = assignScope === 'all' ? [] : assignPageIds;
+    const firstPage = finalPageIds[0]
+      ? pages.find((p) => p.id === finalPageIds[0])
+      : undefined;
+    setAssignSaving(true);
+    setAssignError(null);
+    try {
+      await onUpdateBot(assigningBot.id, {
+        pageId: finalPageIds[0] || '',
+        pageIds: finalPageIds,
+        pageName: firstPage?.name || '',
+        title: assigningBot.title,
+        category: assigningBot.category || 'ទូទៅ',
+        emoji: assigningBot.emoji || '🤖',
+        text: assigningBot.text || '',
+        imageDataUrl: assigningBot.imageDataUrl || '',
+        imageUrl: assigningBot.imageUrl || '',
+        audioDataUrl: assigningBot.audioDataUrl || '',
+        audioUrl: assigningBot.audioUrl || '',
+        audioName: assigningBot.audioName || '',
+        videoUrl: assigningBot.videoUrl || '',
+        videoName: assigningBot.videoName || '',
+        steps: assigningBot.steps,
+        sortOrder: assigningBot.sortOrder,
+        isActive: assigningBot.isActive,
+      });
+      setAssigningBot(null);
+    } catch (err) {
+      setAssignError(
+        err instanceof Error ? err.message : 'មិនអាចរក្សាទុកការភ្ជាប់ Page បានទេ។',
+      );
+    } finally {
+      setAssignSaving(false);
+    }
   };
 
   const closeModal = () => {
@@ -741,14 +828,22 @@ export function ChatBotsView({
       name: s.type === 'text' ? '' : (s.name || '').trim().slice(0, SCHEMA_LIMITS.BOT_NAME_MAX),
     }));
 
-    const matchedPage = form.pageId ? pages.find((p) => p.id === form.pageId) : undefined;
+    if (formPageScope === 'selected' && form.pageIds.length === 0) {
+      setFormError('សូមជ្រើសរើសយ៉ាងតិច ១ Page ឬជ្រើស «គ្រប់ Page ទាំងអស់»។');
+      return;
+    }
+
+    const finalPageIds = formPageScope === 'all' ? [] : form.pageIds;
+    const primaryPageId = finalPageIds[0] || '';
+    const matchedPage = primaryPageId ? pages.find((p) => p.id === primaryPageId) : undefined;
     const payload: ChatBotInput = {
-      pageId: form.pageId,
+      pageId: primaryPageId,
+      pageIds: finalPageIds,
       pageName: matchedPage?.name || '',
       title,
       category: form.category.trim() || 'ទូទៅ',
       emoji: form.emoji.trim() || '🤖',
-      // Keep legacy fields empty when saving multi-step sequence so base64 isn't duplicated in Firestore
+      // Keep legacy fields empty when saving multi-step sequence so base64 isn't duplicated
       text: '',
       imageDataUrl: '',
       imageUrl: '',
@@ -881,9 +976,7 @@ export function ChatBotsView({
             const firstImage = steps.find((s) => s.type === 'image' && (s.dataUrl || s.url));
             const firstAudio = steps.find((s) => s.type === 'audio' && (s.dataUrl || s.url));
             const firstVideo = steps.find((s) => s.type === 'video' && s.url);
-            const scopeLabel = bot.pageId
-              ? pages.find((p) => p.id === bot.pageId)?.name || bot.pageName || 'Page'
-              : 'គ្រប់ Page';
+            const scopeInfo = formatBotScopeLabel(bot, pages);
 
             return (
               <div
@@ -900,7 +993,23 @@ export function ChatBotsView({
                     <div className="min-w-0">
                       <h3 className="text-sm font-bold text-slate-900 truncate">{bot.title}</h3>
                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
-                        <span className="font-medium text-blue-700">{scopeLabel}</span>
+                        <span
+                          className={`font-medium truncate max-w-[200px] ${
+                            scopeInfo.isGlobal
+                              ? 'text-emerald-700'
+                              : scopeInfo.count >= 2
+                                ? 'text-purple-700'
+                                : 'text-blue-700'
+                          }`}
+                          title={scopeInfo.fullLabel}
+                        >
+                          {scopeInfo.label}
+                        </span>
+                        {scopeInfo.count >= 2 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-purple-700 text-[10px] font-semibold">
+                            ប្រើរួម {scopeInfo.count} Page
+                          </span>
+                        )}
                         <span>·</span>
                         <span>{bot.category || 'ទូទៅ'}</span>
                       </div>
@@ -1029,6 +1138,15 @@ export function ChatBotsView({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      onClick={() => openAssignPagesModal(bot)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-lg"
+                      title="ភ្ជាប់ Chat Bot នេះទៅ 2 Page ឬច្រើន"
+                    >
+                      <Link3D className="w-3.5 h-3.5" />
+                      <span>Page</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEditModal(bot)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
                     >
@@ -1133,22 +1251,102 @@ export function ChatBotsView({
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    ប្រើសម្រាប់ Page
-                  </label>
-                  <select
-                    value={form.pageId}
-                    onChange={(e) => setForm((prev) => ({ ...prev, pageId: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-blue-600"
-                  >
-                    <option value="">គ្រប់ Page ទាំងអស់</option>
-                    {pages.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                <div className="sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      ប្រើសម្រាប់ Page (អាចជ្រើសរួម 2 Page ឬច្រើន)
+                    </label>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormPageScope('all');
+                          setForm((prev) => ({ ...prev, pageIds: [] }));
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                          formPageScope === 'all'
+                            ? 'bg-white text-emerald-700 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        គ្រប់ Page ទាំងអស់
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormPageScope('selected')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                          formPageScope === 'selected'
+                            ? 'bg-white text-purple-700 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        ជ្រើស Page ({form.pageIds.length})
+                      </button>
+                    </div>
+                  </div>
+
+                  {formPageScope === 'all' ? (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-800">
+                      Bot នេះអាចប្រើប្រាស់បាននៅលើ <strong>គ្រប់ Page ទាំងអស់</strong> ({pages.length} Page) ដោយមិនចាំបាច់បង្កើតស្ទួនទេ។
+                    </div>
+                  ) : pages.length === 0 ? (
+                    <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                      មិនទាន់មាន Page Facebook ត្រូវបានភ្ជាប់ទេ។
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-medium text-slate-600">
+                          បានជ្រើសរើស៖{' '}
+                          <strong className="text-purple-700">{form.pageIds.length}</strong> / {pages.length} Page
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                pageIds: pages.map((p) => p.id),
+                              }))
+                            }
+                            className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium"
+                          >
+                            ជ្រើសទាំងអស់
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setForm((prev) => ({ ...prev, pageIds: [] }))}
+                            className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium"
+                          >
+                            ដោះទាំងអស់
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                        {pages.map((p) => {
+                          const checked = form.pageIds.includes(p.id);
+                          return (
+                            <label
+                              key={p.id}
+                              className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-purple-50 border-purple-400 text-purple-900 font-semibold'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleFormPageId(p.id)}
+                                className="w-4 h-4 rounded accent-purple-600 shrink-0"
+                              />
+                              <span className="truncate">{p.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1964,6 +2162,164 @@ export function ChatBotsView({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Quick Assign Bot to Multiple Pages Modal */}
+      {assigningBot && (
+        <div
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/60 p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assign-bot-pages-title"
+        >
+          <div className="modal-pop-in w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-center text-lg shrink-0">
+                  {assigningBot.emoji || '🤖'}
+                </span>
+                <div className="min-w-0">
+                  <h3
+                    id="assign-bot-pages-title"
+                    className="text-sm sm:text-base font-bold text-slate-900 truncate"
+                  >
+                    ភ្ជាប់ Chat Bot ទៅច្រើន Page
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">{assigningBot.title}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeAssignPagesModal}
+                disabled={assignSaving}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                aria-label="បិទ"
+              >
+                <Close3D className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignScope('all');
+                    setAssignPageIds([]);
+                    setAssignError(null);
+                  }}
+                  className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                    assignScope === 'all'
+                      ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  គ្រប់ Page ទាំងអស់
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignScope('selected');
+                    setAssignError(null);
+                  }}
+                  className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                    assignScope === 'selected'
+                      ? 'bg-purple-50 border-purple-400 text-purple-800'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  ជ្រើស Page ({assignPageIds.length})
+                </button>
+              </div>
+
+              {assignScope === 'all' ? (
+                <div className="px-3.5 py-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-800 leading-relaxed">
+                  Chat Bot នេះនឹងបង្ហាញ និងប្រើរួមបាននៅលើ <strong>គ្រប់ Page ទាំងអស់</strong> ({pages.length} Page) ដោយស្វ័យប្រវត្តិ។
+                </div>
+              ) : pages.length === 0 ? (
+                <div className="px-3.5 py-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                  មិនទាន់មាន Page Facebook ត្រូវបានភ្ជាប់ទេ។
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-600">
+                      បានជ្រើសរើស <strong className="text-purple-700">{assignPageIds.length}</strong> /{' '}
+                      {pages.length} Page
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setAssignPageIds(pages.map((p) => p.id))}
+                        className="px-2 py-1 text-[11px] rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+                      >
+                        ជ្រើសទាំងអស់
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAssignPageIds([])}
+                        className="px-2 py-1 text-[11px] rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+                      >
+                        ដោះទាំងអស់
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                    {pages.map((p) => {
+                      const checked = assignPageIds.includes(p.id);
+                      return (
+                        <label
+                          key={p.id}
+                          className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-purple-50 border-purple-400 text-purple-900 font-semibold'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleAssignPageId(p.id)}
+                            className="w-4 h-4 rounded accent-purple-600 shrink-0"
+                          />
+                          <span className="truncate">{p.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {assignError && (
+                <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2 flex items-start gap-2">
+                  <Alert3D className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="break-words">{assignError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeAssignPagesModal}
+                disabled={assignSaving}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl"
+              >
+                បោះបង់
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveAssignedPages()}
+                disabled={assignSaving}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-50 rounded-xl"
+              >
+                <Check3D className="w-4 h-4" />
+                <span>{assignSaving ? 'កំពុងរក្សាទុក...' : 'រក្សាទុក Page'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

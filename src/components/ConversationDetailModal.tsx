@@ -26,6 +26,7 @@ import {
 } from '../lib/facebookApi';
 import {
   QUICK_EMOJIS,
+  botAppliesToPage,
   formatDelayKhmer,
   getBotSteps,
   getTotalSequenceDelaySeconds,
@@ -595,7 +596,7 @@ export function ConversationDetailModal({
   };
 
   const availableBots = chatBots.filter(
-    (bot) => bot.isActive && (!bot.pageId || bot.pageId === interaction.pageId),
+    (bot) => bot.isActive && botAppliesToPage(bot, interaction.pageId),
   );
 
   const waitWithCountdown = (

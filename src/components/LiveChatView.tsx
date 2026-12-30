@@ -40,6 +40,7 @@ import {
 } from '../lib/facebookApi';
 import {
   QUICK_EMOJIS,
+  botAppliesToPage,
   compressImageToDataUrl,
   formatDelayKhmer,
   getBotSteps,
@@ -1178,7 +1179,7 @@ export function LiveChatView({
   const availableBots = useMemo(
     () =>
       activeInteraction
-        ? chatBots.filter((b) => b.isActive && (!b.pageId || b.pageId === activeInteraction.pageId))
+        ? chatBots.filter((b) => b.isActive && botAppliesToPage(b, activeInteraction.pageId))
         : [],
     [chatBots, activeInteraction],
   );

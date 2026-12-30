@@ -158,6 +158,7 @@ create table if not exists public.chat_bots (
   id text primary key check (id ~ '^[a-zA-Z0-9_-]{1,128}$'),
   owner_id uuid not null references auth.users(id) on delete cascade,
   page_id text not null default '' check (char_length(page_id) <= 128 and page_id ~ '^[a-zA-Z0-9_-]*$'),
+  page_ids text[] not null default '{}'::text[] check (coalesce(array_length(page_ids, 1), 0) <= 100),
   page_name text not null default '' check (char_length(page_name) <= 80),
   title text not null check (char_length(title) between 1 and 80),
   category text not null default '' check (char_length(category) <= 40),
@@ -176,6 +177,14 @@ create table if not exists public.chat_bots (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.chat_bots
+  add column if not exists page_ids text[] not null default '{}'::text[];
+
+update public.chat_bots
+  set page_ids = array[page_id]
+  where page_id <> ''
+    and coalesce(array_length(page_ids, 1), 0) = 0;
 
 create index if not exists idx_chat_bots_owner_id on public.chat_bots(owner_id);
 
