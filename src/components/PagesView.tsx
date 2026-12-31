@@ -14,11 +14,15 @@ import {
   Users3D,
   Volume3D,
 } from './Icons3D';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
 import { PWAInstallCard } from './PWAInstallUI';
 import { APP_CONTACT_EMAIL, APP_NAME } from '../lib/appVersion';
+import {
+  getAvailableAlertVoiceLanguages,
+  type AlertVoiceLang,
+} from '../lib/chatNotification';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
 import {
   FREE_TRIAL_DAYS,
@@ -110,6 +114,30 @@ export function PagesView({
   const today = getTodayDateString();
   const { isDark, toggleTheme } = useTheme();
   const [copiedEmail, setCopiedEmail] = useState(false);
+  const [voiceLangs, setVoiceLangs] = useState<Record<AlertVoiceLang, boolean>>(() =>
+    getAvailableAlertVoiceLanguages(),
+  );
+
+  useEffect(() => {
+    const refreshVoices = () => setVoiceLangs(getAvailableAlertVoiceLanguages());
+    refreshVoices();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const synth = window.speechSynthesis;
+      try {
+        synth.addEventListener('voiceschanged', refreshVoices);
+        return () => synth.removeEventListener('voiceschanged', refreshVoices);
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }, []);
+
+  const supportedVoiceLabels = [
+    voiceLangs.km ? 'ខ្មែរ' : null,
+    voiceLangs.en ? 'អង់គ្លេស' : null,
+    voiceLangs.ko ? 'កូរ៉េ' : null,
+  ].filter(Boolean);
 
   const telegramUrl = developerConfig?.telegramUrl?.trim() ?? '';
   const telegramHandle = developerConfig?.telegramHandle?.trim() ?? '';
@@ -228,7 +256,15 @@ export function PagesView({
               សំឡេងជូនដំណឹង Chat ថ្មី
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              បើក ឬបិទសំឡេងលោតប្រាប់ពេលមានអតិថិជនផ្ញើ Chat ថ្មីដំបូងចូល
+              ចាប់អក្សរស្វ័យប្រវត្តិ (ខ្មែរ / អង់គ្លេស / កូរ៉េ) ពេលមាន Chat ថ្មីចូល
+            </p>
+            <p className="text-[11px] text-slate-400 mt-1">
+              {supportedVoiceLabels.length > 0
+                ? `សំឡេងលើឧបករណ៍នេះ៖ ${supportedVoiceLabels.join(', ')}`
+                : 'ឧបករណ៍នេះមិនទាន់មានសំឡេងអានដំឡើងទេ'}
+              {!voiceLangs.km
+                ? ' (មិនទាន់មានសំឡេងខ្មែរ — នឹងប្រើអង់គ្លេសជំនួស)'
+                : ''}
             </p>
           </div>
         </div>
