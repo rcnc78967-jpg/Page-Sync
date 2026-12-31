@@ -1340,7 +1340,10 @@ function WorkspaceShell() {
         return (
           !trimmed ||
           trimmed === 'អតិថិជន Messenger' ||
-          trimmed === 'អ្នកប្រើប្រាស់ Facebook'
+          trimmed === 'អតិថិជន' ||
+          trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
+          trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
+          trimmed === 'អតិថិជនថ្មី'
         );
       };
       const resolvedActorName = !isGenericName(existing?.actorName)
@@ -1388,6 +1391,47 @@ function WorkspaceShell() {
             ? existing?.latestSenderName || existing?.responderName || 'Page'
             : resolvedActorName,
       };
+
+      // Immediately upgrade placeholder names in live React state on SSE arrival (zero reload wait)
+      if (!isGenericName(resolvedActorName)) {
+        const matchesEvent = (it: PageInteraction) =>
+          it.pageId === targetPage.id &&
+          it.interactionType === 'chat' &&
+          ((ev.actorId && it.actorId === ev.actorId) || it.externalId === ev.externalId);
+        setInteractions((prev) => {
+          let changed = false;
+          const next = prev.map((it) => {
+            if (!matchesEvent(it)) return it;
+            const needActorFix = isGenericName(it.actorName);
+            const needLatestFix =
+              it.latestSenderRole === 'customer' && isGenericName(it.latestSenderName);
+            if (!needActorFix && !needLatestFix) return it;
+            changed = true;
+            return {
+              ...it,
+              actorName: needActorFix ? resolvedActorName : it.actorName,
+              latestSenderName: needLatestFix ? resolvedActorName : it.latestSenderName,
+            };
+          });
+          return changed ? next : prev;
+        });
+        setNewChatAlertBanner((prev) => {
+          if (!prev || !matchesEvent(prev.interaction)) return prev;
+          if (!isGenericName(prev.actorName)) return prev;
+          return {
+            ...prev,
+            actorName: resolvedActorName,
+            interaction: {
+              ...prev.interaction,
+              actorName: resolvedActorName,
+              latestSenderName:
+                prev.interaction.latestSenderRole === 'customer'
+                  ? resolvedActorName
+                  : prev.interaction.latestSenderName,
+            },
+          };
+        });
+      }
 
       // Ring voice/chime alert IMMEDIATELY on incoming customer Webhook message (before waiting for Firestore round-trip)
       if (!isReply && !existingIsNewerReply) {

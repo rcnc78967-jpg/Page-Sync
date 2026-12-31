@@ -278,6 +278,16 @@ export function InteractionsView({
         existing.totalCount += 1;
         existing.items.push(item);
 
+        if (
+          actorReal &&
+          actorReal !== 'អតិថិជន' &&
+          actorReal !== 'អតិថិជន Messenger' &&
+          (!existing.actorName ||
+            existing.actorName === 'អតិថិជន' ||
+            existing.actorName === 'អតិថិជន Messenger')
+        ) {
+          existing.actorName = actorReal;
+        }
         const existingTimeVal = existing.latestOccurredAt || existing.latestDate;
         if (timeVal > existingTimeVal) {
           existing.latestOccurredAt = timeVal;

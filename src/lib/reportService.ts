@@ -430,9 +430,77 @@ export function subscribePageInteractions(
     Boolean(item.occurredAt && item.occurredAt >= widenedDate) ||
     Boolean(item.repliedAt && item.repliedAt >= widenedDate);
 
+  const dedupeChatInteractionsByActor = (raw: PageInteraction[]): PageInteraction[] => {
+    const out: PageInteraction[] = [];
+    const chatIndexByActor = new Map<string, number>();
+
+    const latestTs = (it: PageInteraction) => {
+      const base = it.occurredAt || it.date;
+      return it.repliedAt && it.repliedAt > base ? it.repliedAt : base;
+    };
+
+    for (const item of raw) {
+      if (item.interactionType !== 'chat' || !item.actorId) {
+        out.push(item);
+        continue;
+      }
+      const key = `${item.pageId}::${item.actorId}`;
+      const existingIdx = chatIndexByActor.get(key);
+      if (existingIdx === undefined) {
+        chatIndexByActor.set(key, out.length);
+        out.push(item);
+        continue;
+      }
+
+      const prev = out[existingIdx];
+      const prevIsPsid = prev.externalId.startsWith('chat_psid_');
+      const currIsPsid = item.externalId.startsWith('chat_psid_');
+      const canonical = !currIsPsid && prevIsPsid ? item : prev;
+      const newer = latestTs(item) > latestTs(prev) ? item : prev;
+
+      const bestName = !isGenericActorName(item.actorName)
+        ? item.actorName
+        : !isGenericActorName(prev.actorName)
+          ? prev.actorName
+          : canonical.actorName;
+
+      const bestDate =
+        newer.date > canonical.date
+          ? newer.date
+          : canonical.date;
+
+      const mergedLatestRole = newer.latestSenderRole || canonical.latestSenderRole;
+      const mergedLatestName =
+        mergedLatestRole === 'customer'
+          ? bestName
+          : newer.latestSenderName || canonical.latestSenderName;
+
+      out[existingIdx] = {
+        ...canonical,
+        actorName: bestName,
+        date: bestDate,
+        message: newer.message || canonical.message,
+        occurredAt: newer.occurredAt || canonical.occurredAt,
+        responderId: newer.responderId || canonical.responderId,
+        responderName: newer.responderName || canonical.responderName,
+        replyMessage: newer.replyMessage || canonical.replyMessage,
+        repliedAt: newer.repliedAt || canonical.repliedAt,
+        mediaType: newer.mediaType || canonical.mediaType,
+        mediaUrl: newer.mediaUrl || canonical.mediaUrl,
+        mediaPreviewUrl: newer.mediaPreviewUrl || canonical.mediaPreviewUrl,
+        mediaName: newer.mediaName || canonical.mediaName,
+        latestSenderRole: mergedLatestRole,
+        latestSenderName: mergedLatestName,
+      };
+    }
+
+    return out;
+  };
+
   const emitSnapshot = () => {
     if (!active) return;
-    const sorted = sortPageInteractions(Array.from(byId.values())).slice(0, maxDocs);
+    const deduped = dedupeChatInteractionsByActor(Array.from(byId.values()));
+    const sorted = sortPageInteractions(deduped).slice(0, maxDocs);
     onData(sorted);
   };
 

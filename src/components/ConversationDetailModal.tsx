@@ -106,6 +106,11 @@ function buildFallbackMessages(
   const sortedItems = [...related].sort((a, b) =>
     (a.occurredAt || a.date).localeCompare(b.occurredAt || b.date),
   );
+  const realActorName =
+    [interaction, ...sortedItems]
+      .map((it) => cleanPersonName(it.actorName, ''))
+      .find((name) => name && name !== 'អតិថិជន Messenger') ||
+    cleanPersonName(interaction.actorName, 'អតិថិជន');
 
   const msgs: ThreadMessage[] = [];
   for (const item of sortedItems) {
@@ -124,7 +129,7 @@ function buildFallbackMessages(
       id: `local_a_${item.id}`,
       senderRole: 'customer',
       senderId: item.actorId,
-      senderName: cleanPersonName(item.actorName, 'អតិថិជន'),
+      senderName: realActorName,
       text:
         item.message ||
         (fallbackAtts.length > 0

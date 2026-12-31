@@ -338,8 +338,11 @@ export async function persistWebhookEventsToSupabase(
             .eq('interaction_type', 'chat')
             .limit(10);
 
-          let bestScore = -1;
-          let bestOccurred = '';
+          let bestScore = existing
+            ? (!isGenericActorName(existing.actor_name) ? 2 : 0) +
+              (!existing.external_id.startsWith('chat_psid_') ? 1 : 0)
+            : -1;
+          let bestOccurred = existing?.occurred_at || '';
           for (const candidate of (actorRows || []) as ExistingInteractionRow[]) {
             const score =
               (!isGenericActorName(candidate.actor_name) ? 2 : 0) +
@@ -523,6 +526,58 @@ export async function persistWebhookEventsToSupabase(
   return { savedCount, savedEventKeys, resolvedActorNamesByKey, failedCount };
 }
 
+const GENERIC_ACTOR_NAMES = [
+  'អតិថិជន Messenger',
+  'អតិថិជន',
+  'អ្នកប្រើប្រាស់ Facebook',
+  'អ្នកប្រើប្រាស់ (A)',
+  'អតិថិជនថ្មី',
+  'Facebook User',
+  'Messenger User',
+  'Customer',
+  '',
+];
+
+export async function lookupExistingCustomerNamesInSupabase(
+  pairs: Array<{ fbPageId: string; actorId: string }>,
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const admin = getSupabaseAdmin();
+  if (!admin || pairs.length === 0) return result;
+
+  const byPage = new Map<string, Set<string>>();
+  for (const p of pairs) {
+    if (!p.fbPageId || !p.actorId) continue;
+    const set = byPage.get(p.fbPageId) ?? new Set<string>();
+    set.add(p.actorId);
+    byPage.set(p.fbPageId, set);
+  }
+
+  for (const [fbPageId, actorSet] of byPage.entries()) {
+    const actorIds = Array.from(actorSet).slice(0, 20);
+    if (actorIds.length === 0) continue;
+    try {
+      const { data } = await admin
+        .from('page_interactions')
+        .select('actor_id, actor_name')
+        .eq('fb_page_id', fbPageId)
+        .eq('interaction_type', 'chat')
+        .in('actor_id', actorIds)
+        .limit(40);
+      for (const row of (data || []) as Array<{ actor_id?: string; actor_name?: string }>) {
+        const id = (row.actor_id || '').trim();
+        const name = (row.actor_name || '').trim().slice(0, 120);
+        if (id && name && !isGenericActorName(name)) {
+          result.set(`${fbPageId}:${id}`, name);
+        }
+      }
+    } catch {
+      // Non-fatal lookup
+    }
+  }
+  return result;
+}
+
 export async function updateCustomerActorNameInSupabase(
   fbPageId: string,
   actorId: string,
@@ -532,6 +587,8 @@ export async function updateCustomerActorNameInSupabase(
   if (!fbPageId || !actorId || isGenericActorName(safeName)) return;
   const admin = getSupabaseAdmin();
   if (!admin) return;
+  const orFilter = `actor_name.is.null,actor_name.in.(${GENERIC_ACTOR_NAMES.map((n) => `"${n}"`).join(',')})`;
+  const latestSenderOrFilter = `latest_sender_name.is.null,latest_sender_name.in.(${GENERIC_ACTOR_NAMES.map((n) => `"${n}"`).join(',')})`;
   try {
     await admin
       .from('page_interactions')
@@ -539,7 +596,15 @@ export async function updateCustomerActorNameInSupabase(
       .eq('fb_page_id', fbPageId)
       .eq('actor_id', actorId)
       .eq('interaction_type', 'chat')
-      .in('actor_name', ['អតិថិជន Messenger', 'អ្នកប្រើប្រាស់ Facebook', 'អ្នកប្រើប្រាស់ (A)', 'អតិថិជនថ្មី', '']);
+      .or(orFilter);
+    await admin
+      .from('page_interactions')
+      .update({ latest_sender_name: safeName })
+      .eq('fb_page_id', fbPageId)
+      .eq('actor_id', actorId)
+      .eq('interaction_type', 'chat')
+      .eq('latest_sender_role', 'customer')
+      .or(latestSenderOrFilter);
   } catch {
     // Non-fatal background name backfill
   }

@@ -61,6 +61,7 @@ import {
   deleteFacebookUserDataAndRecordRequest,
   getDataDeletionRequestStatus,
   isSupabaseAdminConfigured,
+  lookupExistingCustomerNamesInSupabase,
   persistWebhookEventsToSupabase,
   updateCustomerActorNameInSupabase,
   verifySupabaseAccessToken,
@@ -748,33 +749,29 @@ export function createApiApp() {
         }
       }
 
-      let savedEventKeys = new Set<string>();
-      let resolvedActorNamesByKey = new Map<string, string>();
-      if (emitted.length > 0 && isSupabaseAdminConfigured()) {
-        if (signatureVerified) {
-          const persisted = await persistWebhookEventsToSupabase(emitted);
-          savedEventKeys = persisted.savedEventKeys;
-          resolvedActorNamesByKey = persisted.resolvedActorNamesByKey;
-        } else {
-          console.warn(
-            '[webhook] Skipping Supabase Admin write because FACEBOOK_APP_SECRET is not configured for signature verification.',
-          );
-        }
-      }
-
-      // Step 2: Apply real customer names found in Supabase for returning customers (0 Meta API calls)
-      for (const ev of emitted) {
-        const key = webhookEventKey(ev);
-        const dbName = resolvedActorNamesByKey.get(key);
-        if (dbName && !isGenericName(dbName)) {
-          ev.actorName = dbName;
-          updateRecentWebhookActorName(ev.fbPageId, ev.actorId, dbName);
+      // Step 2: Check Supabase for returning customers' real names BEFORE saving (0 Meta API calls)
+      if (signatureVerified && isSupabaseAdminConfigured()) {
+        const missingPairs = emitted
+          .filter((ev) => ev.interactionType === 'chat' && ev.actorId && isGenericName(ev.actorName))
+          .map((ev) => ({ fbPageId: ev.fbPageId, actorId: ev.actorId }));
+        if (missingPairs.length > 0) {
+          const dbNames = await lookupExistingCustomerNamesInSupabase(missingPairs);
+          for (const ev of emitted) {
+            if (!isGenericName(ev.actorName)) continue;
+            const dbName = dbNames.get(`${ev.fbPageId}:${ev.actorId}`);
+            if (dbName && !isGenericName(dbName)) {
+              ev.actorName = dbName;
+              updateRecentWebhookActorName(ev.fbPageId, ev.actorId, dbName);
+            }
+          }
         }
       }
 
       // Step 3: ONLY for brand-new customers still using a placeholder name, do 1 combined Meta call
-      // (fields=name,first_name,last_name,profile_pic) — skipped automatically when Meta usage >= 60%!
+      // (fields=name,first_name,last_name,profile_pic) BEFORE saving to Supabase so the very first
+      // INSERT & Realtime event already carry the real name (skipped automatically when Meta usage >= 60%!)
       const profilePicByEventKey = new Map<string, string>();
+      const newlyResolvedNames: Array<{ fbPageId: string; actorId: string; actorName: string }> = [];
       if (signatureVerified) {
         const newCustomers = emitted.filter(
           (ev) =>
@@ -803,13 +800,49 @@ export function createApiApp() {
             if (summary.name && !isGenericName(summary.name)) {
               ev.actorName = summary.name;
               updateRecentWebhookActorName(ev.fbPageId, ev.actorId, summary.name);
-              void updateCustomerActorNameInSupabase(ev.fbPageId, ev.actorId, summary.name);
+              newlyResolvedNames.push({
+                fbPageId: ev.fbPageId,
+                actorId: ev.actorId,
+                actorName: summary.name,
+              });
             }
             if (summary.url) {
               profilePicByEventKey.set(webhookEventKey(ev), summary.url);
             }
             if (summary.rateLimited) break;
           }
+        }
+      }
+
+      // Step 4: Persist into Supabase WITH the real customer name already attached
+      let savedEventKeys = new Set<string>();
+      let resolvedActorNamesByKey = new Map<string, string>();
+      if (emitted.length > 0 && isSupabaseAdminConfigured()) {
+        if (signatureVerified) {
+          const persisted = await persistWebhookEventsToSupabase(emitted);
+          savedEventKeys = persisted.savedEventKeys;
+          resolvedActorNamesByKey = persisted.resolvedActorNamesByKey;
+          // Ensure any legacy placeholder rows for the same customer are upgraded before returning 200
+          if (newlyResolvedNames.length > 0) {
+            await Promise.all(
+              newlyResolvedNames.map((entry) =>
+                updateCustomerActorNameInSupabase(entry.fbPageId, entry.actorId, entry.actorName),
+              ),
+            );
+          }
+        } else {
+          console.warn(
+            '[webhook] Skipping Supabase Admin write because FACEBOOK_APP_SECRET is not configured for signature verification.',
+          );
+        }
+      }
+
+      for (const ev of emitted) {
+        const key = webhookEventKey(ev);
+        const dbName = resolvedActorNamesByKey.get(key);
+        if (dbName && !isGenericName(dbName) && isGenericName(ev.actorName)) {
+          ev.actorName = dbName;
+          updateRecentWebhookActorName(ev.fbPageId, ev.actorId, dbName);
         }
       }
 

@@ -244,6 +244,11 @@ function buildFallbackMessages(
   const sorted = [...relatedItems].sort((a, b) =>
     (a.occurredAt || a.date).localeCompare(b.occurredAt || b.date),
   );
+  const realActorName =
+    [interaction, ...sorted]
+      .map((it) => cleanPersonName(it.actorName, ''))
+      .find((name) => name && name !== 'អតិថិជន Messenger') ||
+    cleanPersonName(interaction.actorName, 'អតិថិជន');
   const msgs: ThreadMessage[] = [];
   for (const item of sorted) {
     const fallbackAtts: ThreadAttachment[] =
@@ -261,7 +266,7 @@ function buildFallbackMessages(
       id: `local_a_${item.id}`,
       senderRole: 'customer',
       senderId: item.actorId,
-      senderName: cleanPersonName(item.actorName, 'អតិថិជន'),
+      senderName: realActorName,
       text:
         item.message ||
         (fallbackAtts.length > 0 ? '' : '(មិនមានអក្សរ — អាចជារូបភាព វីដេអូ ឬ Voice)'),
@@ -285,7 +290,7 @@ function buildFallbackMessages(
       id: `local_a_${interaction.id}`,
       senderRole: 'customer',
       senderId: interaction.actorId,
-      senderName: cleanPersonName(interaction.actorName, 'អតិថិជន'),
+      senderName: realActorName,
       text: interaction.message || '(មិនមានអក្សរ)',
       createdTime: interaction.occurredAt || interaction.date,
       attachments: [],
@@ -612,7 +617,14 @@ export function LiveChatView({
       });
       const latest = items[0];
       const pageName = pagesById.get(latest.pageId)?.name || latest.pageName || 'Facebook Page';
-      const customerName = cleanPersonName(latest.actorName, 'អតិថិជន');
+      const realNamedItem = items.find((it) => {
+        const cleaned = cleanPersonName(it.actorName, '');
+        return cleaned && cleaned !== 'អតិថិជន Messenger';
+      });
+      const customerName = cleanPersonName(
+        realNamedItem?.actorName || latest.actorName,
+        'អតិថិជន',
+      );
       const localReplies = optimisticRepliesMap[key];
       const ev = evaluateResponse(latest, nowMs);
       const isReplied = localReplies && localReplies.length > 0 ? true : ev.isReplied;
