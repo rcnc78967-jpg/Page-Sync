@@ -146,6 +146,7 @@ const threadCache = new Map<
   string,
   { fetchedAtMs: number; backoffUntilMs: number; detail: ThreadDetailResult }
 >();
+const inFlightThreadRequests = new Map<string, Promise<ThreadDetailResult>>();
 
 function computeAdaptiveLiveIntervalMs(
   usagePct: number,
@@ -1299,23 +1300,36 @@ export function createApiApp() {
     const threadKey = `${fbPageId}:${interactionType}:${externalId}`;
     const existingThreadCache = threadCache.get(threadKey);
     const nowMs = Date.now();
+    const currentAppUsagePct = getMetaRateLimitSnapshot().appUsage.maxPct;
+    const threadCacheTtlMs = currentAppUsagePct >= 50 ? 45_000 : 25_000;
 
     if (existingThreadCache) {
-      if (nowMs < existingThreadCache.backoffUntilMs || nowMs - existingThreadCache.fetchedAtMs < 3_000) {
+      if (
+        nowMs < existingThreadCache.backoffUntilMs ||
+        nowMs - existingThreadCache.fetchedAtMs < threadCacheTtlMs
+      ) {
         res.json(existingThreadCache.detail);
         return;
       }
     }
 
     try {
-      const detail = await fetchInteractionThread({
-        fbPageId,
-        pageName: pageSecret.name,
-        pageAccessToken: pageSecret.pageAccessToken,
-        interactionType,
-        externalId,
-        actorId,
-      });
+      let threadPromise = inFlightThreadRequests.get(threadKey);
+      if (!threadPromise) {
+        threadPromise = fetchInteractionThread({
+          fbPageId,
+          pageName: pageSecret.name,
+          pageAccessToken: pageSecret.pageAccessToken,
+          interactionType,
+          externalId,
+          actorId,
+        });
+        inFlightThreadRequests.set(threadKey, threadPromise);
+        threadPromise.finally(() => {
+          inFlightThreadRequests.delete(threadKey);
+        });
+      }
+      const detail = await threadPromise;
       if (threadCache.size > 300) {
         const firstKey = threadCache.keys().next().value;
         if (firstKey) threadCache.delete(firstKey);
@@ -1334,7 +1348,7 @@ export function createApiApp() {
       if (isMetaRateLimitErrorMessage(errMsg) && existingThreadCache) {
         threadCache.set(threadKey, {
           ...existingThreadCache,
-          backoffUntilMs: Date.now() + 30_000,
+          backoffUntilMs: Date.now() + 90_000,
         });
         res.json(existingThreadCache.detail);
         return;
@@ -1509,7 +1523,11 @@ export function createApiApp() {
         message,
         attachments,
       });
-      invalidateLiveCacheForPage(fbPageId);
+      // Only invalidate this specific thread cache (not the entire Page's sync cache) to save Meta API quota
+      threadCache.delete(`${fbPageId}:${interactionType}:${externalId}`);
+      if (recipientId && NUMERIC_ID_REGEX.test(recipientId)) {
+        threadCache.delete(`${fbPageId}:${interactionType}:chat_psid_${recipientId}`);
+      }
       broadcastPageUpdateToSse(fbPageId, {
         reason: 'manual_reply',
         receivedAt: new Date().toISOString(),

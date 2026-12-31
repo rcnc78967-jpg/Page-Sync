@@ -835,7 +835,7 @@ export async function fetchDailyPageMetrics(
 
   // 1. Fetch active conversations (Chats) per day (lightweight fields in liveMode to minimize Meta CPU/Business Portfolio quota)
   try {
-    const convLimit = liveMode ? '25' : '50';
+    const convLimit = liveMode ? '15' : '50';
     const buildConversationsUrl = (variant: { platform?: string; fields: string }) => {
       const qs = new URLSearchParams({
         fields: variant.fields,
@@ -853,14 +853,14 @@ export async function fetchDailyPageMetrics(
           {
             platform: 'messenger',
             fields:
-              'id,updated_time,participants,messages.limit(6){id,from,message,created_time,sticker,attachments{id,mime_type,name,file_url,image_data,video_data}},snippet',
+              'id,updated_time,participants,messages.limit(4){id,from,message,created_time,sticker},snippet',
           },
           {
             platform: 'messenger',
-            fields: 'id,updated_time,participants,messages.limit(5){from,message,created_time}',
+            fields: 'id,updated_time,participants,messages.limit(3){from,message,created_time}',
           },
           {
-            fields: 'id,updated_time,participants,messages.limit(5){from,message,created_time}',
+            fields: 'id,updated_time,participants,messages.limit(3){from,message,created_time}',
           },
           {
             platform: 'messenger',
@@ -1462,6 +1462,14 @@ export async function fetchInteractionThread(params: {
 
   if (interactionType === 'chat') {
     let conversationId = externalId.startsWith('chat_') ? externalId.slice(5) : externalId;
+    const isPsidPlaceholder = conversationId.startsWith('psid_');
+    const lookupPsid =
+      actorId && NUMERIC_ID_REGEX.test(actorId)
+        ? actorId
+        : isPsidPlaceholder && NUMERIC_ID_REGEX.test(conversationId.slice(5))
+          ? conversationId.slice(5)
+          : '';
+    const psidCacheKey = lookupPsid ? `${fbPageId}:${lookupPsid}` : '';
 
     const loadConvMessages = async (convId: string) => {
       const variants = [
@@ -1473,7 +1481,7 @@ export async function fetchInteractionThread(params: {
       for (const fields of variants) {
         const url = `${GRAPH_BASE}/${encodeURIComponent(convId)}/messages?${new URLSearchParams({
           fields,
-          limit: '50',
+          limit: '35',
           access_token: pageAccessToken,
         }).toString()}`;
         const res = await fetchGraphJson<{
@@ -1494,30 +1502,76 @@ export async function fetchInteractionThread(params: {
       throw new Error(lastErr);
     };
 
+    const resolveConvIdByPsid = async (psid: string): Promise<string | null> => {
+      const cacheKey = `${fbPageId}:${psid}`;
+      const cached = psidConversationIdCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.convId;
+      }
+      const lookupUrl = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
+        platform: 'messenger',
+        user_id: psid,
+        fields: 'id',
+        limit: '1',
+        access_token: pageAccessToken,
+      }).toString()}`;
+      const lookupRes = await fetchGraphJson<{
+        data?: Array<{ id?: string }>;
+      }>(lookupUrl, 6000);
+      const foundId = lookupRes.body.data?.[0]?.id;
+      if (foundId) {
+        setBoundedMapEntry(
+          psidConversationIdCache,
+          cacheKey,
+          { convId: foundId, expiresAt: Date.now() + PSID_CONV_CACHE_TTL_MS },
+          MAX_PSID_CONV_CACHE,
+        );
+        return foundId;
+      }
+      return null;
+    };
+
     let rawMessages: GraphConversationMessageNode[] | null = null;
-    try {
+    if (isPsidPlaceholder && lookupPsid) {
+      // Never hit doomed GET /psid_.../messages (saves 1 wasted error call per webhook thread fetch)
+      const resolvedId = await resolveConvIdByPsid(lookupPsid);
+      if (!resolvedId) {
+        return {
+          interactionType: 'chat',
+          fbPageId,
+          pageName,
+          threadId: conversationId,
+          recipientId: lookupPsid,
+          permalinkUrl: '',
+          messages: [],
+          canReply: true,
+        };
+      }
+      conversationId = resolvedId;
       rawMessages = await loadConvMessages(conversationId);
-    } catch (firstErr) {
-      if (actorId && NUMERIC_ID_REGEX.test(actorId)) {
-        const lookupUrl = `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}/conversations?${new URLSearchParams({
-          platform: 'messenger',
-          user_id: actorId,
-          fields: 'id',
-          limit: '1',
-          access_token: pageAccessToken,
-        }).toString()}`;
-        const lookupRes = await fetchGraphJson<{
-          data?: Array<{ id?: string }>;
-        }>(lookupUrl, 6000);
-        const foundId = lookupRes.body.data?.[0]?.id;
-        if (foundId) {
-          conversationId = foundId;
-          rawMessages = await loadConvMessages(conversationId);
+    } else {
+      try {
+        rawMessages = await loadConvMessages(conversationId);
+        if (psidCacheKey && conversationId) {
+          setBoundedMapEntry(
+            psidConversationIdCache,
+            psidCacheKey,
+            { convId: conversationId, expiresAt: Date.now() + PSID_CONV_CACHE_TTL_MS },
+            MAX_PSID_CONV_CACHE,
+          );
+        }
+      } catch (firstErr) {
+        if (lookupPsid) {
+          const foundId = await resolveConvIdByPsid(lookupPsid);
+          if (foundId && foundId !== conversationId) {
+            conversationId = foundId;
+            rawMessages = await loadConvMessages(conversationId);
+          } else {
+            throw firstErr;
+          }
         } else {
           throw firstErr;
         }
-      } else {
-        throw firstErr;
       }
     }
 
@@ -2461,6 +2515,10 @@ interface CachedProfilePicEntry {
   expiresAt: number;
 }
 
+const MAX_PSID_CONV_CACHE = 2000;
+const PSID_CONV_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const psidConversationIdCache = new Map<string, { convId: string; expiresAt: number }>();
+
 const MAX_CUSTOMER_PROFILE_CACHE = 1500;
 const PROFILE_PIC_FOUND_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const PROFILE_PIC_MISSING_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -2509,6 +2567,10 @@ export async function fetchCustomerProfilePic(params: {
     return { url, fromCache: true };
   }
 
+  if (telemetryState.appUsage.maxPct >= 60) {
+    return { url: null, fromCache: false, rateLimited: true };
+  }
+
   let hitRateLimit = false;
   const requestPromise = (async (): Promise<string | null> => {
     const query = new URLSearchParams({
@@ -2521,7 +2583,7 @@ export async function fetchCustomerProfilePic(params: {
         signal: AbortSignal.timeout(8000),
       });
       const usage = parseGraphUsageInfo(resp, `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}`);
-      if (usage.usagePct >= 90) {
+      if (usage.usagePct >= 60) {
         hitRateLimit = true;
       }
       const data = (await resp.json().catch(() => ({}))) as {
@@ -2600,8 +2662,13 @@ export async function fetchCustomerProfilePicsBatch(params: {
     toFetch.push(psid);
   }
 
-  // Fetch uncached avatars in small concurrent batches (max 3) to stay gentle on Meta Rate Limits
-  const CONCURRENCY = 3;
+  // Skip uncached avatar lookups altogether when Meta app rate limit is elevated (>=60%)
+  if (telemetryState.appUsage.maxPct >= 60 && toFetch.length > 0) {
+    return { profiles, cachedCount, fetchedCount: 0, rateLimited: true };
+  }
+
+  // Fetch uncached avatars in small concurrent batches (max 2) to stay gentle on Meta Rate Limits
+  const CONCURRENCY = 2;
   for (let i = 0; i < toFetch.length; i += CONCURRENCY) {
     if (rateLimited) break;
     const chunk = toFetch.slice(i, i + CONCURRENCY);

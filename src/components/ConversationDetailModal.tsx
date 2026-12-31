@@ -432,7 +432,7 @@ export function ConversationDetailModal({
 
     let cancelled = false;
     let timerId: number | null = null;
-    let currentIntervalMs = 12000;
+    let currentIntervalMs = 35_000;
 
     const scheduleNext = (delayMs = currentIntervalMs) => {
       if (cancelled) return;
@@ -443,7 +443,7 @@ export function ConversationDetailModal({
 
     const pollThread = async () => {
       if (cancelled) return;
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !activeBotRunRef.current) {
         try {
           const detail = await fetchFacebookThread({
             fbPageId,
@@ -454,12 +454,12 @@ export function ConversationDetailModal({
           if (!cancelled) {
             setThread(detail);
             setThreadError(null);
-            currentIntervalMs = 12000;
+            currentIntervalMs = 35_000;
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : '';
           if (/\(#(?:4|17|32|613|80001|80002|80006)\)|rate limit|request limit/i.test(msg)) {
-            currentIntervalMs = 45000;
+            currentIntervalMs = 90_000;
           }
         }
       }

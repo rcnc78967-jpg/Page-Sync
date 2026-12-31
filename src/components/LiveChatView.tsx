@@ -704,12 +704,14 @@ export function LiveChatView({
     getAllCachedProfilePicsSnapshot(),
   );
   const avatarRequestedRef = useRef<Set<string>>(new Set());
+  const avatarRateLimitUntilRef = useRef<number>(0);
 
   const handleAvatarError = useCallback(
     (targetFbPageId: string, psid: string) => {
       if (!targetFbPageId || !/^\d{5,32}$/.test(psid)) return;
       const canFetch = fbConnected || vaultPageIds.includes(targetFbPageId);
       if (!canFetch) return;
+      if (Date.now() < avatarRateLimitUntilRef.current) return;
       const shouldRetry = markProfilePicExpired(targetFbPageId, psid);
       const key = `${targetFbPageId}:${psid}`;
       setAvatarMap((prev) => {
@@ -725,6 +727,9 @@ export function LiveChatView({
         forceRefresh: true,
       })
         .then((res) => {
+          if (res.rateLimited) {
+            avatarRateLimitUntilRef.current = Date.now() + 5 * 60 * 1000;
+          }
           setCachedProfilePics(targetFbPageId, res.profiles);
           setAvatarMap((prev) => {
             const next = { ...prev };
@@ -744,7 +749,8 @@ export function LiveChatView({
   // Lazy batch-load uncached customer avatars for visible threads only (never inside polling loops)
   useEffect(() => {
     if (!canDirectChatAny) return;
-    const candidates = filteredThreads.slice(0, 20);
+    if (Date.now() < avatarRateLimitUntilRef.current) return;
+    const candidates = filteredThreads.slice(0, 10);
     if (selectedThread && !candidates.some((t) => t.key === selectedThread.key)) {
       candidates.push(selectedThread);
     }
@@ -763,7 +769,7 @@ export function LiveChatView({
       if (cached.hit) continue;
 
       const list = missingByPage.get(targetFbPageId) ?? [];
-      if (!list.includes(psid) && list.length < 20) {
+      if (!list.includes(psid) && list.length < 10) {
         list.push(psid);
         missingByPage.set(targetFbPageId, list);
       }
@@ -773,6 +779,7 @@ export function LiveChatView({
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
+      if (Date.now() < avatarRateLimitUntilRef.current) return;
       for (const [targetFbPageId, psids] of missingByPage.entries()) {
         for (const psid of psids) {
           avatarRequestedRef.current.add(`${targetFbPageId}:${psid}`);
@@ -783,6 +790,9 @@ export function LiveChatView({
         })
           .then((res) => {
             if (cancelled) return;
+            if (res.rateLimited) {
+              avatarRateLimitUntilRef.current = Date.now() + 5 * 60 * 1000;
+            }
             if (Object.keys(res.profiles).length > 0) {
               setCachedProfilePics(targetFbPageId, res.profiles);
               setAvatarMap((prev) => {
@@ -798,7 +808,7 @@ export function LiveChatView({
             // Silently keep initials fallback
           });
       }
-    }, 250);
+    }, 600);
 
     return () => {
       cancelled = true;
@@ -872,7 +882,7 @@ export function LiveChatView({
     }
     let cancelled = false;
     let timerId: number | null = null;
-    let intervalMs = 10000;
+    let intervalMs = 30_000;
 
     const schedule = (delayMs: number) => {
       if (cancelled) return;
@@ -881,7 +891,7 @@ export function LiveChatView({
 
     const poll = async () => {
       if (cancelled) return;
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !activeBotRunRef.current) {
         try {
           const detail = await fetchFacebookThread({
             fbPageId,
@@ -892,12 +902,12 @@ export function LiveChatView({
           if (!cancelled) {
             setThread(detail);
             setThreadError(null);
-            intervalMs = 10000;
+            intervalMs = 30_000;
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : '';
           if (/\(#(?:4|17|32|613|80001|80002|80006)\)|rate limit|request limit/i.test(msg)) {
-            intervalMs = 45000;
+            intervalMs = 90_000;
           }
         }
       }
