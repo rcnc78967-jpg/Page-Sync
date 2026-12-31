@@ -340,6 +340,43 @@ export async function getOwnerStoredPageToken(
   }
 }
 
+export async function getStoredPageTokenForWebhook(
+  fbPageId: string,
+): Promise<{ id: string; name: string; pageAccessToken: string } | null> {
+  if (!fbPageId || !NUMERIC_ID_REGEX.test(fbPageId)) return null;
+  const admin = getSupabaseAdmin();
+  if (!admin || !isTokenVaultConfigured()) return null;
+
+  const { data, error } = await admin
+    .from('page_tokens')
+    .select('fb_page_id, page_name, encrypted_token, token_iv, token_tag')
+    .eq('fb_page_id', fbPageId)
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  const row = data as {
+    fb_page_id?: string;
+    page_name?: string;
+    encrypted_token?: string;
+    token_iv?: string;
+    token_tag?: string;
+  };
+  if (!row.encrypted_token || !row.token_iv || !row.token_tag) return null;
+
+  try {
+    const pageAccessToken = decryptToken(row.encrypted_token, row.token_iv, row.token_tag);
+    if (!pageAccessToken) return null;
+    return {
+      id: row.fb_page_id || fbPageId,
+      name: row.page_name || 'Facebook Page',
+      pageAccessToken,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function ruleMatchesComment(
   rule: AutoCommentRuleRow,
   comment: WebhookFeedCommentEvent,

@@ -2525,6 +2525,135 @@ const PROFILE_PIC_MISSING_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const customerProfileCache = new Map<string, CachedProfilePicEntry>();
 const customerProfileInFlight = new Map<string, Promise<string | null>>();
 
+const MAX_CUSTOMER_NAME_CACHE = 2000;
+const CUSTOMER_NAME_FOUND_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const CUSTOMER_NAME_MISSING_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const customerNameCache = new Map<string, { name: string | null; expiresAt: number }>();
+const customerSummaryInFlight = new Map<string, Promise<{ name: string | null; url: string | null }>>();
+
+export function getCachedCustomerName(fbPageId: string, psid: string): string | null {
+  if (!NUMERIC_ID_REGEX.test(fbPageId) || !NUMERIC_ID_REGEX.test(psid)) return null;
+  const cached = customerNameCache.get(`${fbPageId}:${psid}`);
+  if (!cached || cached.expiresAt <= Date.now()) return null;
+  return cached.name;
+}
+
+export async function fetchCustomerProfileSummary(params: {
+  fbPageId: string;
+  pageAccessToken: string;
+  psid: string;
+}): Promise<{ name: string | null; url: string | null; fromCache: boolean; rateLimited?: boolean }> {
+  const { fbPageId, pageAccessToken, psid } = params;
+  if (!NUMERIC_ID_REGEX.test(fbPageId) || !NUMERIC_ID_REGEX.test(psid)) {
+    return { name: null, url: null, fromCache: true };
+  }
+
+  const cacheKey = `${fbPageId}:${psid}`;
+  const now = Date.now();
+  const cachedName = customerNameCache.get(cacheKey);
+  const cachedPic = customerProfileCache.get(cacheKey);
+  if (cachedName && cachedName.expiresAt > now) {
+    return {
+      name: cachedName.name,
+      url: cachedPic && cachedPic.expiresAt > now ? cachedPic.url : null,
+      fromCache: true,
+    };
+  }
+
+  const existingPromise = customerSummaryInFlight.get(cacheKey);
+  if (existingPromise) {
+    const res = await existingPromise;
+    return { ...res, fromCache: true };
+  }
+
+  // Never let webhook enrichment push Meta API into rate limit territory
+  if (telemetryState.appUsage.maxPct >= 60) {
+    return { name: null, url: null, fromCache: false, rateLimited: true };
+  }
+
+  let hitRateLimit = false;
+  const requestPromise = (async (): Promise<{ name: string | null; url: string | null }> => {
+    const query = new URLSearchParams({
+      fields: 'name,first_name,last_name,profile_pic',
+      access_token: pageAccessToken,
+    });
+    const url = `${GRAPH_BASE}/${encodeURIComponent(psid)}?${query.toString()}`;
+    try {
+      const resp = await fetch(url, {
+        signal: AbortSignal.timeout(4000),
+      });
+      const usage = parseGraphUsageInfo(resp, `${GRAPH_BASE}/${encodeURIComponent(fbPageId)}`);
+      if (usage.usagePct >= 60) {
+        hitRateLimit = true;
+      }
+      const data = (await resp.json().catch(() => ({}))) as {
+        name?: unknown;
+        first_name?: unknown;
+        last_name?: unknown;
+        profile_pic?: unknown;
+        error?: { code?: number; message?: string };
+      };
+      if (data.error) {
+        const msg = String(data.error.message || '');
+        if (
+          isMetaRateLimitErrorMessage(msg) ||
+          [4, 17, 32, 613, 80001, 80002, 80006].includes(data.error.code ?? 0)
+        ) {
+          hitRateLimit = true;
+          return { name: null, url: null };
+        }
+        setBoundedMapEntry(
+          customerNameCache,
+          cacheKey,
+          { name: null, expiresAt: Date.now() + CUSTOMER_NAME_MISSING_TTL_MS },
+          MAX_CUSTOMER_NAME_CACHE,
+        );
+        return { name: null, url: null };
+      }
+
+      const fullName =
+        (typeof data.name === 'string' && data.name.trim()) ||
+        [
+          typeof data.first_name === 'string' ? data.first_name.trim() : '',
+          typeof data.last_name === 'string' ? data.last_name.trim() : '',
+        ]
+          .filter(Boolean)
+          .join(' ') ||
+        null;
+      const safeName = fullName ? fullName.slice(0, 120) : null;
+      const validAvatar = isAllowedMetaAvatarUrl(data.profile_pic);
+
+      setBoundedMapEntry(
+        customerNameCache,
+        cacheKey,
+        {
+          name: safeName,
+          expiresAt: Date.now() + (safeName ? CUSTOMER_NAME_FOUND_TTL_MS : CUSTOMER_NAME_MISSING_TTL_MS),
+        },
+        MAX_CUSTOMER_NAME_CACHE,
+      );
+      setBoundedMapEntry(
+        customerProfileCache,
+        cacheKey,
+        {
+          url: validAvatar,
+          expiresAt: Date.now() + (validAvatar ? PROFILE_PIC_FOUND_TTL_MS : PROFILE_PIC_MISSING_TTL_MS),
+        },
+        MAX_CUSTOMER_PROFILE_CACHE,
+      );
+      return { name: safeName, url: validAvatar };
+    } catch {
+      return { name: null, url: null };
+    } finally {
+      customerSummaryInFlight.delete(cacheKey);
+    }
+  })();
+
+  customerSummaryInFlight.set(cacheKey, requestPromise);
+  const resolved = await requestPromise;
+  return { ...resolved, fromCache: false, rateLimited: hitRateLimit };
+}
+
 function isAllowedMetaAvatarUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();

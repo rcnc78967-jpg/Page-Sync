@@ -188,6 +188,22 @@ function recordWebhookEvent(event: WebhookRealtimeEvent): void {
   recentWebhookEventsByPage.set(event.fbPageId, list);
 }
 
+export function updateRecentWebhookActorName(
+  fbPageId: string,
+  actorId: string,
+  actorName: string,
+): void {
+  const safeName = (actorName || '').trim().slice(0, 120);
+  if (!fbPageId || !actorId || !safeName) return;
+  const list = recentWebhookEventsByPage.get(fbPageId);
+  if (!list) return;
+  for (const ev of list) {
+    if (ev.actorId === actorId) {
+      ev.actorName = safeName;
+    }
+  }
+}
+
 export function getRecentWebhookInteractions(
   fbPageId: string,
   tzOffsetMinutes: number,

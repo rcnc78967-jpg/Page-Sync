@@ -273,16 +273,22 @@ export function webhookEventKey(
 
 export async function persistWebhookEventsToSupabase(
   events: WebhookRealtimeEvent[],
-): Promise<{ savedCount: number; savedEventKeys: Set<string>; failedCount: number }> {
+): Promise<{
+  savedCount: number;
+  savedEventKeys: Set<string>;
+  resolvedActorNamesByKey: Map<string, string>;
+  failedCount: number;
+}> {
   const savedEventKeys = new Set<string>();
+  const resolvedActorNamesByKey = new Map<string, string>();
   const chatEvents = events.filter((ev) => ev.interactionType === 'chat' && ev.fbPageId);
   if (chatEvents.length === 0) {
-    return { savedCount: 0, savedEventKeys, failedCount: 0 };
+    return { savedCount: 0, savedEventKeys, resolvedActorNamesByKey, failedCount: 0 };
   }
 
   const admin = getSupabaseAdmin();
   if (!admin) {
-    return { savedCount: 0, savedEventKeys, failedCount: 0 };
+    return { savedCount: 0, savedEventKeys, resolvedActorNamesByKey, failedCount: 0 };
   }
 
   let savedCount = 0;
@@ -355,6 +361,10 @@ export async function persistWebhookEventsToSupabase(
           : !isGenericActorName(ev.actorName)
             ? sanitizeText(ev.actorName, 120)
             : 'អតិថិជន Messenger';
+
+        if (!isGenericActorName(resolvedActorName)) {
+          resolvedActorNamesByKey.set(webhookEventKey(ev), resolvedActorName);
+        }
 
         const evOccurredMs = parseIsoMs(occurredAt);
         const existingRepliedMs = parseIsoMs(existing?.replied_at);
@@ -510,7 +520,29 @@ export async function persistWebhookEventsToSupabase(
     }
   }
 
-  return { savedCount, savedEventKeys, failedCount };
+  return { savedCount, savedEventKeys, resolvedActorNamesByKey, failedCount };
+}
+
+export async function updateCustomerActorNameInSupabase(
+  fbPageId: string,
+  actorId: string,
+  actorName: string,
+): Promise<void> {
+  const safeName = sanitizeText(actorName, 120);
+  if (!fbPageId || !actorId || isGenericActorName(safeName)) return;
+  const admin = getSupabaseAdmin();
+  if (!admin) return;
+  try {
+    await admin
+      .from('page_interactions')
+      .update({ actor_name: safeName })
+      .eq('fb_page_id', fbPageId)
+      .eq('actor_id', actorId)
+      .eq('interaction_type', 'chat')
+      .in('actor_name', ['អតិថិជន Messenger', 'អ្នកប្រើប្រាស់ Facebook', 'អ្នកប្រើប្រាស់ (A)', 'អតិថិជនថ្មី', '']);
+  } catch {
+    // Non-fatal background name backfill
+  }
 }
 
 export interface DataDeletionStatusRecord {

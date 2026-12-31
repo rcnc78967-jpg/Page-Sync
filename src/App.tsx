@@ -69,6 +69,7 @@ import {
   setSoundAlertEnabled,
   unlockAudioNotifications,
 } from './lib/chatNotification';
+import { setCachedProfilePics } from './lib/profilePicCache';
 import {
   enumerateDatesBetween,
   getDateDaysAgo,
@@ -1479,9 +1480,15 @@ function WorkspaceShell() {
         const parsed = JSON.parse(evt.data) as {
           fbPageId?: string;
           event?: Parameters<typeof ingestWebhookEvent>[0];
+          profilePicUrl?: string;
           savedToFirestore?: boolean;
         };
         if (parsed.event && parsed.event.fbPageId && parsed.event.externalId) {
+          if (parsed.profilePicUrl && parsed.event.actorId) {
+            setCachedProfilePics(parsed.event.fbPageId, {
+              [parsed.event.actorId]: parsed.profilePicUrl,
+            });
+          }
           void ingestWebhookEvent(parsed.event, Boolean(parsed.savedToFirestore));
           return;
         }

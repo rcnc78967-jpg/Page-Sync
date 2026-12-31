@@ -18,10 +18,12 @@ import {
 import {
   exchangeForLongLivedToken,
   fetchCustomerProfilePicsBatch,
+  fetchCustomerProfileSummary,
   fetchDailyPageMetrics,
   fetchInteractionThread,
   fetchManagedAssets,
   fetchManagedPages,
+  getCachedCustomerName,
   getMetaRateLimitSnapshot,
   isMetaRateLimitErrorMessage,
   probeMetaAppRateLimit,
@@ -46,6 +48,7 @@ import {
   registerSseClient,
   sendSseEvent,
   unregisterSseClient,
+  updateRecentWebhookActorName,
   verifyMetaWebhookSignature,
 } from './realtimeHub.ts';
 import {
@@ -59,6 +62,7 @@ import {
   getDataDeletionRequestStatus,
   isSupabaseAdminConfigured,
   persistWebhookEventsToSupabase,
+  updateCustomerActorNameInSupabase,
   verifySupabaseAccessToken,
   webhookEventKey,
 } from './supabaseAdmin.ts';
@@ -67,6 +71,7 @@ import {
   getAutoCommentDiagnostics,
   getOwnerStoredPageToken,
   getOwnerTokenStatus,
+  getStoredPageTokenForWebhook,
   processDueCommentQueueJobs,
   retryFailedQueueJob,
   saveEncryptedPageTokens,
@@ -720,11 +725,36 @@ export function createApiApp() {
         { skipBroadcast: true },
       );
 
+      const isGenericName = (name?: string) => {
+        const trimmed = (name || '').trim();
+        return (
+          !trimmed ||
+          trimmed === 'អតិថិជន Messenger' ||
+          trimmed === 'អ្នកប្រើប្រាស់ Facebook' ||
+          trimmed === 'អ្នកប្រើប្រាស់ (A)' ||
+          trimmed === 'អតិថិជនថ្មី'
+        );
+      };
+
+      // Step 1: Fill cached real customer names from server memory (0ms, 0 Meta API calls)
+      for (const ev of emitted) {
+        if (ev.interactionType !== 'chat' || !ev.actorId) continue;
+        if (isGenericName(ev.actorName)) {
+          const cachedName = getCachedCustomerName(ev.fbPageId, ev.actorId);
+          if (cachedName && !isGenericName(cachedName)) {
+            ev.actorName = cachedName;
+            updateRecentWebhookActorName(ev.fbPageId, ev.actorId, cachedName);
+          }
+        }
+      }
+
       let savedEventKeys = new Set<string>();
+      let resolvedActorNamesByKey = new Map<string, string>();
       if (emitted.length > 0 && isSupabaseAdminConfigured()) {
         if (signatureVerified) {
           const persisted = await persistWebhookEventsToSupabase(emitted);
           savedEventKeys = persisted.savedEventKeys;
+          resolvedActorNamesByKey = persisted.resolvedActorNamesByKey;
         } else {
           console.warn(
             '[webhook] Skipping Supabase Admin write because FACEBOOK_APP_SECRET is not configured for signature verification.',
@@ -732,13 +762,67 @@ export function createApiApp() {
         }
       }
 
+      // Step 2: Apply real customer names found in Supabase for returning customers (0 Meta API calls)
+      for (const ev of emitted) {
+        const key = webhookEventKey(ev);
+        const dbName = resolvedActorNamesByKey.get(key);
+        if (dbName && !isGenericName(dbName)) {
+          ev.actorName = dbName;
+          updateRecentWebhookActorName(ev.fbPageId, ev.actorId, dbName);
+        }
+      }
+
+      // Step 3: ONLY for brand-new customers still using a placeholder name, do 1 combined Meta call
+      // (fields=name,first_name,last_name,profile_pic) — skipped automatically when Meta usage >= 60%!
+      const profilePicByEventKey = new Map<string, string>();
+      if (signatureVerified) {
+        const newCustomers = emitted.filter(
+          (ev) =>
+            ev.interactionType === 'chat' &&
+            !ev.isReply &&
+            ev.actorId &&
+            NUMERIC_ID_REGEX.test(ev.actorId) &&
+            isGenericName(ev.actorName),
+        );
+        if (newCustomers.length > 0) {
+          const pageTokenCache = new Map<string, string | null>();
+          for (const ev of newCustomers.slice(0, 3)) {
+            let pageAccessToken = pageTokenCache.get(ev.fbPageId);
+            if (pageAccessToken === undefined) {
+              const stored = await getStoredPageTokenForWebhook(ev.fbPageId);
+              pageAccessToken = stored?.pageAccessToken ?? null;
+              pageTokenCache.set(ev.fbPageId, pageAccessToken);
+            }
+            if (!pageAccessToken) continue;
+
+            const summary = await fetchCustomerProfileSummary({
+              fbPageId: ev.fbPageId,
+              pageAccessToken,
+              psid: ev.actorId,
+            });
+            if (summary.name && !isGenericName(summary.name)) {
+              ev.actorName = summary.name;
+              updateRecentWebhookActorName(ev.fbPageId, ev.actorId, summary.name);
+              void updateCustomerActorNameInSupabase(ev.fbPageId, ev.actorId, summary.name);
+            }
+            if (summary.url) {
+              profilePicByEventKey.set(webhookEventKey(ev), summary.url);
+            }
+            if (summary.rateLimited) break;
+          }
+        }
+      }
+
       // Broadcast customer chat events immediately before Auto Comment / Auto Inbox delay waits
       const receivedAt = new Date().toISOString();
       for (const ev of emitted) {
+        const key = webhookEventKey(ev);
+        const profilePicUrl = profilePicByEventKey.get(key);
         broadcastPageUpdateToSse(ev.fbPageId, {
           reason: 'webhook_chat',
           event: ev,
-          savedToFirestore: savedEventKeys.has(webhookEventKey(ev)),
+          ...(profilePicUrl ? { profilePicUrl } : {}),
+          savedToFirestore: savedEventKeys.has(key),
           receivedAt,
         });
       }
