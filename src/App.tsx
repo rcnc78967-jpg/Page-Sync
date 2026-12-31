@@ -248,7 +248,7 @@ function WorkspaceShell() {
   const { user, authReady, signOutUser } = useAuth();
   const uid = user?.uid;
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('responder-report');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [pages, setPages] = useState<FacebookPage[]>([]);
@@ -549,7 +549,7 @@ function WorkspaceShell() {
   // Guard developer tab if signed-in user is not Master Developer
   useEffect(() => {
     if (activeTab === 'developer' && !isMasterDeveloper) {
-      setActiveTab('overview');
+      setActiveTab('responder-report');
     }
   }, [activeTab, isMasterDeveloper]);
 
