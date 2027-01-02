@@ -173,21 +173,18 @@ export function LiveCommentsView({
         className="animate-card-in rounded-2xl bg-gradient-to-r from-emerald-50 via-white to-amber-50/80 border border-emerald-200/80 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-xs"
         style={{ '--stagger': 0 } as CSSProperties}
       >
-        <div className="flex items-start gap-3.5 min-w-0">
+        <div className="flex items-center gap-3.5 min-w-0">
           <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-md shadow-emerald-600/20 shrink-0">
             <MessageCircle className="w-6 h-6" />
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold text-slate-900">Comment ផ្ទាល់ (Webhook)</h2>
+              <h2 className="text-lg font-bold text-slate-900">Comment ផ្ទាល់</h2>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
                 <Zap className="w-3 h-3" />
                 0% Rate Limit
               </span>
             </div>
-            <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
-              ចាប់ Comment ថ្មីៗពីអតិថិជនភ្លាមៗតាម Meta Webhook <strong className="font-mono">feed</strong> (&lt;1 វិនាទី) ទោះមិនទាន់បង្កើតច្បាប់ Auto Comment ក៏ដោយ — ជាមួយសំឡេងជូនដំណឹងដាច់ដោយឡែកពី Chat។
-            </p>
           </div>
         </div>
 
