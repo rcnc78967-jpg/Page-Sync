@@ -316,6 +316,7 @@ function WorkspaceShell() {
   const [pages, setPages] = useState<FacebookPage[]>([]);
   const [reports, setReports] = useState<DailyReport[]>([]);
   const [interactions, setInteractions] = useState<PageInteraction[]>([]);
+  const [liveComments, setLiveComments] = useState<PageInteraction[]>([]);
   const [missedAlerts, setMissedAlerts] = useState<MissedSlaAlert[]>([]);
   const [chatBots, setChatBots] = useState<ChatBot[]>([]);
   const [pagesLoaded, setPagesLoaded] = useState(false);
@@ -411,6 +412,8 @@ function WorkspaceShell() {
   const fallbackCursorRef = useRef<number>(0);
   const knownInteractionIdsRef = useRef<Map<string, string>>(new Map());
   const interactionsBaselineReadyRef = useRef<boolean>(false);
+  const knownCommentIdsRef = useRef<Set<string>>(new Set());
+  const commentsBaselineReadyRef = useRef<boolean>(false);
   const soundAlertEnabledRef = useRef<boolean>(soundAlertEnabled);
   const commentSoundEnabledRef = useRef<boolean>(commentSoundEnabled);
   const lastSoundAlertByKeyRef = useRef<Map<string, number>>(new Map());
@@ -634,6 +637,7 @@ function WorkspaceShell() {
       setPages([]);
       setReports([]);
       setInteractions([]);
+      setLiveComments([]);
       setMissedAlerts([]);
       setChatBots([]);
       setPagesLoaded(false);
@@ -649,17 +653,22 @@ function WorkspaceShell() {
       missedAlertSigRef.current.clear();
       maxSyncedWindowRef.current.clear();
       knownInteractionIdsRef.current.clear();
+      knownCommentIdsRef.current.clear();
       lastSoundAlertByKeyRef.current.clear();
       interactionsBaselineReadyRef.current = false;
+      commentsBaselineReadyRef.current = false;
       setNewChatAlertBanner(null);
+      setNewCommentAlertBanner(null);
       return;
     }
 
     deletedInteractionIdsRef.current = loadDeletedInteractionIds(uid);
     dismissedMissedAlertIdsRef.current = loadDismissedAlertIds(uid);
     knownInteractionIdsRef.current.clear();
+    knownCommentIdsRef.current.clear();
     lastSoundAlertByKeyRef.current.clear();
     interactionsBaselineReadyRef.current = false;
+    commentsBaselineReadyRef.current = false;
 
     const unsubPages = subscribePages(
       uid,
@@ -711,6 +720,7 @@ function WorkspaceShell() {
       windowOptions,
       (nextInteractions) => {
         setInteractions(nextInteractions.filter((i) => i.interactionType === 'chat'));
+        setLiveComments(nextInteractions.filter((i) => i.interactionType === 'comment'));
         setInteractionsLoaded(true);
       },
       (err) => setFirestoreError(err),
@@ -766,33 +776,6 @@ function WorkspaceShell() {
       prevMap.set(item.id, stateSig);
 
       if (prevSig === stateSig) continue;
-
-      if (item.interactionType === 'comment' && prevSig === undefined && !item.repliedAt) {
-        const cmtOccurredMs = item.occurredAt ? Date.parse(item.occurredAt) : Number.NaN;
-        const cmtIsFresh = Number.isNaN(cmtOccurredMs)
-          ? item.date === todayStr
-          : nowMs - cmtOccurredMs <= NEW_CHAT_ALERT_WINDOW_MS;
-        if (cmtIsFresh) {
-          const displayPage =
-            pagesRef.current.find((p) => p.id === item.pageId)?.name ?? item.pageName;
-          const actorName = item.actorName || 'អតិថិជន Facebook';
-          setNewCommentAlertBanner({
-            actorName,
-            pageName: displayPage,
-            message: item.message || '',
-          });
-          const cmtDedupKey = `cmt_${item.pageId}_${item.externalId}`;
-          const lastCmtPlayedAt = lastSoundAlertByKeyRef.current.get(cmtDedupKey) ?? 0;
-          if (commentSoundEnabled && nowMs - lastCmtPlayedAt >= 10_000) {
-            lastSoundAlertByKeyRef.current.set(cmtDedupKey, nowMs);
-            void playNewCommentVoiceAlert({
-              actorName,
-              pageName: displayPage,
-            });
-          }
-        }
-        continue;
-      }
 
       const isCustomerMessage =
         item.interactionType === 'chat' &&
@@ -853,6 +836,52 @@ function WorkspaceShell() {
       }
     }
   }, [uid, interactionsLoaded, interactions, soundAlertEnabled, commentSoundEnabled]);
+
+  // Instant voice/chime notification when a brand-new feed Comment arrives via Supabase Realtime
+  useEffect(() => {
+    if (!uid || !interactionsLoaded) return;
+
+    const knownSet = knownCommentIdsRef.current;
+    if (!commentsBaselineReadyRef.current) {
+      for (const cmt of liveComments) {
+        knownSet.add(cmt.id);
+      }
+      commentsBaselineReadyRef.current = true;
+      return;
+    }
+
+    const nowMs = Date.now();
+    const todayStr = getTodayDateString();
+    for (const item of liveComments) {
+      if (knownSet.has(item.id)) continue;
+      knownSet.add(item.id);
+      if (item.repliedAt) continue;
+
+      const cmtOccurredMs = item.occurredAt ? Date.parse(item.occurredAt) : Number.NaN;
+      const cmtIsFresh = Number.isNaN(cmtOccurredMs)
+        ? item.date === todayStr
+        : nowMs - cmtOccurredMs <= NEW_CHAT_ALERT_WINDOW_MS;
+      if (!cmtIsFresh) continue;
+
+      const displayPage =
+        pagesRef.current.find((p) => p.id === item.pageId)?.name ?? item.pageName;
+      const actorName = item.actorName || 'អតិថិជន Facebook';
+      setNewCommentAlertBanner({
+        actorName,
+        pageName: displayPage,
+        message: item.message || '',
+      });
+      const cmtDedupKey = `cmt_${item.pageId}_${item.externalId}`;
+      const lastCmtPlayedAt = lastSoundAlertByKeyRef.current.get(cmtDedupKey) ?? 0;
+      if (commentSoundEnabled && nowMs - lastCmtPlayedAt >= 10_000) {
+        lastSoundAlertByKeyRef.current.set(cmtDedupKey, nowMs);
+        void playNewCommentVoiceAlert({
+          actorName,
+          pageName: displayPage,
+        });
+      }
+    }
+  }, [uid, interactionsLoaded, liveComments, commentSoundEnabled]);
 
   // Monitor interactions and automatically archive >=15m unreplied or replied-late incidents to the Missed SLA Album
   useEffect(() => {
@@ -1455,7 +1484,7 @@ function WorkspaceShell() {
         if (!commentPage) return;
 
         const cmtOccurredAt = ev.occurredAt || new Date().toISOString();
-        const cmtDate = cmtOccurredAt.slice(0, 10) || getTodayDateString();
+        const cmtDate = toLocalDateKey(cmtOccurredAt) || getTodayDateString();
         const cmtActorName = (ev.actorName || '').trim() || 'អតិថិជន Facebook';
         const cmtMessage = (ev.message || '').trim();
         const cmtId = `${commentPage.id}_${ev.externalId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
@@ -1485,7 +1514,7 @@ function WorkspaceShell() {
           updatedAt: cmtOccurredAt,
         };
 
-        setInteractions((prev) => {
+        setLiveComments((prev) => {
           const exists = prev.some((it) => it.id === cmtId);
           if (exists) return prev;
           return [nextCommentItem, ...prev];
@@ -2779,7 +2808,7 @@ function WorkspaceShell() {
           {activeTab === 'live-comments' && (
             <LiveCommentsView
               pages={pages}
-              interactions={interactions}
+              interactions={liveComments}
               loading={loadingData}
               responderName={user.displayName || user.email || 'អ្នកឆ្លើយតប Page'}
               commentSoundEnabled={commentSoundEnabled}

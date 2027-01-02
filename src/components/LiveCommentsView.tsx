@@ -13,7 +13,7 @@ import {
   Volume2,
   Zap,
 } from 'lucide-react';
-import { getTodayDateString } from '../lib/dateUtils';
+import { getLocalDateStringFromIso, getTodayDateString } from '../lib/dateUtils';
 import { playNewCommentVoiceAlert } from '../lib/chatNotification';
 import { deletePageInteraction, markCommentReplyStatus } from '../lib/reportService';
 import { PageAvatar } from './PageAvatar';
@@ -97,7 +97,12 @@ export function LiveCommentsView({
       total += 1;
       if (c.repliedAt) replied += 1;
       else unreplied += 1;
-      if (c.date === todayStr) todayCount += 1;
+      if (
+        c.date === todayStr ||
+        (Boolean(c.occurredAt) && getLocalDateStringFromIso(c.occurredAt) === todayStr)
+      ) {
+        todayCount += 1;
+      }
     }
     return { total, unreplied, replied, todayCount };
   }, [allComments, todayStr]);
@@ -105,7 +110,10 @@ export function LiveCommentsView({
   const filteredComments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allComments.filter((c) => {
-      if (dateFilter === 'today' && c.date !== todayStr) return false;
+      const isToday =
+        c.date === todayStr ||
+        (Boolean(c.occurredAt) && getLocalDateStringFromIso(c.occurredAt) === todayStr);
+      if (dateFilter === 'today' && !isToday) return false;
       if (selectedPageId !== 'all' && c.pageId !== selectedPageId) return false;
       if (statusFilter === 'unreplied' && Boolean(c.repliedAt)) return false;
       if (statusFilter === 'replied' && !c.repliedAt) return false;

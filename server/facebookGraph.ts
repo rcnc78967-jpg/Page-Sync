@@ -2229,6 +2229,12 @@ export async function subscribePageToAppWebhook(
     return { ok: true, feedSubscribed: true };
   }
 
+  console.warn(
+    `[webhook] Failed to subscribe feed field for page ${fbPageId}:`,
+    withFeed.data.error?.code ?? '',
+    withFeed.data.error?.message || 'unknown error',
+  );
+
   // Fallback gracefully to Messenger-only if Page lacks feed/engagement permission
   const chatOnly = await tryFields('messages,messaging_postbacks,message_echoes');
   if (chatOnly.ok) {
