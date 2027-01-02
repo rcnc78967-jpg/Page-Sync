@@ -6,14 +6,12 @@ import {
   Check,
   Copy,
   Loader2,
-  Send,
   Smartphone,
 } from 'lucide-react';
 import {
   disableWebPushOnDevice,
   enableWebPushOnDevice,
   fetchWebPushStatus,
-  sendTestWebPushNotification,
   updateWebPushPrefsOnDevice,
   type WebPushStatus,
 } from '../lib/webPushClient';
@@ -64,7 +62,6 @@ export function WebPushSettingsCard({ stagger = 2 }: { stagger?: number }) {
   const [status, setStatus] = useState<WebPushStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -143,24 +140,6 @@ export function WebPushSettingsCard({ stagger = 2 }: { stagger?: number }) {
     }
   };
 
-  const handleTestPush = async () => {
-    setTesting(true);
-    setFeedback(null);
-    try {
-      const res = await sendTestWebPushNotification();
-      if (!res.ok) {
-        if (res.tableMissing) {
-          setStatus((prev) => (prev ? { ...prev, tableMissing: true } : prev));
-        }
-        showFeedback('err', res.error || 'មិនអាចផ្ញើសារសាកល្បង Web Push បានទេ។');
-        return;
-      }
-      showFeedback('ok', 'បានផ្ញើសារសាកល្បង Web Push ទៅឧបករណ៍របស់អ្នកហើយ!');
-    } finally {
-      setTesting(false);
-    }
-  };
-
   const handleCopySql = async () => {
     try {
       await navigator.clipboard.writeText(PUSH_SUBSCRIPTIONS_SQL);
@@ -228,17 +207,6 @@ export function WebPushSettingsCard({ stagger = 2 }: { stagger?: number }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-          {isSubscribed && (
-            <button
-              type="button"
-              disabled={testing || busy}
-              onClick={() => void handleTestPush()}
-              className="btn-animated inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-800 whitespace-nowrap cursor-pointer disabled:opacity-60"
-            >
-              {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-              <span>សាកល្បងផ្ញើ Push</span>
-            </button>
-          )}
           <button
             type="button"
             disabled={loading || busy || !canToggle}

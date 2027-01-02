@@ -22,8 +22,6 @@ import { WebPushSettingsCard } from './WebPushSettingsCard';
 import { APP_CONTACT_EMAIL, APP_NAME } from '../lib/appVersion';
 import {
   getAvailableAlertVoiceLanguages,
-  playNewChatVoiceAlert,
-  playNewCommentVoiceAlert,
   type AlertVoiceLang,
 } from '../lib/chatNotification';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
@@ -281,19 +279,6 @@ export function PagesView({
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
             <button
               type="button"
-              onClick={() =>
-                void playNewChatVoiceAlert({
-                  actorName: 'សុខ ដារ៉ា',
-                  pageName: pages[0]?.name || 'PagePulse',
-                  forceTest: true,
-                })
-              }
-              className="btn-animated px-3 py-2 text-xs font-semibold rounded-lg border border-purple-200 bg-purple-50/70 hover:bg-purple-100 text-purple-800 whitespace-nowrap cursor-pointer"
-            >
-              សាកសំឡេង Chat
-            </button>
-            <button
-              type="button"
               onClick={() => void onToggleSoundAlert()}
               aria-pressed={soundAlertEnabled}
               className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap transition-colors cursor-pointer ${
@@ -340,19 +325,6 @@ export function PagesView({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() =>
-                void playNewCommentVoiceAlert({
-                  actorName: 'សុខ ដារ៉ា',
-                  pageName: pages[0]?.name || 'PagePulse',
-                  forceTest: true,
-                })
-              }
-              className="btn-animated px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 whitespace-nowrap cursor-pointer"
-            >
-              សាកសំឡេង Comment
-            </button>
             <button
               type="button"
               onClick={() => void onToggleCommentSound()}
