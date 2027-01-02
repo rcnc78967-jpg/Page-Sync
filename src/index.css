@@ -813,3 +813,401 @@ html.dark .bg-\[\#F0F2F5\] {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* =====================================================================
+   Pricing & Subscription Form Cart — Obsidian & Teal Motion System
+   Self-contained palette so contrast stays crisp in both Light & Dark mode.
+   ===================================================================== */
+@keyframes ppAuroraDriftA {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(38px, -26px, 0) scale(1.12);
+    opacity: 0.65;
+  }
+}
+
+@keyframes ppAuroraDriftB {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1.05);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(-42px, 30px, 0) scale(0.95);
+    opacity: 0.55;
+  }
+}
+
+@keyframes ppAuroraDriftC {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.95);
+    opacity: 0.28;
+  }
+  50% {
+    transform: translate3d(20px, 34px, 0) scale(1.1);
+    opacity: 0.48;
+  }
+}
+
+@keyframes ppPlanRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes ppPricePop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.94);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes ppCartItemIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 0, 0) scale(0.95);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(-2px, 0, 0) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes ppCartItemOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-24px, 0, 0) scale(0.92);
+  }
+}
+
+@keyframes ppCartBump {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.18);
+  }
+  70% {
+    transform: scale(0.96);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ppSheenSweep {
+  0% {
+    transform: translate3d(-130%, 0, 0) skewX(-20deg);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0) skewX(-20deg);
+  }
+}
+
+@keyframes ppBorderGlowPulse {
+  0%, 100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.pp-pricing-stage {
+  background:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(20, 184, 166, 0.2), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 88% 22%, rgba(56, 189, 248, 0.14), transparent 60%),
+    radial-gradient(ellipse 55% 45% at 10% 80%, rgba(99, 102, 241, 0.16), transparent 65%),
+    linear-gradient(180deg, #060b16 0%, #091326 48%, #070d1b 100%);
+}
+
+.pp-pricing-grid-overlay {
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(ellipse 85% 70% at 50% 25%, #000 35%, transparent 100%);
+}
+
+.pp-aurora-orb-a {
+  animation: ppAuroraDriftA 13s ease-in-out infinite;
+}
+
+.pp-aurora-orb-b {
+  animation: ppAuroraDriftB 16s ease-in-out infinite;
+}
+
+.pp-aurora-orb-c {
+  animation: ppAuroraDriftC 19s ease-in-out infinite;
+}
+
+.pp-plan-card {
+  animation: ppPlanRise 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--stagger, 0) * 65ms);
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease,
+    box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease;
+}
+
+.pp-plan-card:hover {
+  transform: translate3d(0, -6px, 0);
+  box-shadow:
+    0 24px 48px -20px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(45, 212, 191, 0.32),
+    0 0 28px -12px rgba(45, 212, 191, 0.38);
+}
+
+.pp-plan-featured {
+  background: linear-gradient(180deg, rgba(13, 148, 136, 0.28) 0%, rgba(11, 25, 44, 0.94) 55%, rgba(9, 19, 36, 0.97) 100%);
+  box-shadow:
+    0 28px 60px -22px rgba(20, 184, 166, 0.45),
+    0 0 0 1.5px rgba(45, 212, 191, 0.75),
+    inset 0 1px 0 rgba(153, 246, 228, 0.35);
+}
+
+.pp-plan-featured::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(94, 234, 212, 0.22), transparent 38%);
+  animation: ppBorderGlowPulse 4s ease-in-out infinite;
+}
+
+.pp-plan-featured:hover {
+  transform: translate3d(0, -8px, 0);
+  box-shadow:
+    0 32px 68px -20px rgba(20, 184, 166, 0.58),
+    0 0 0 1.5px rgba(94, 234, 212, 0.95),
+    inset 0 1px 0 rgba(204, 251, 241, 0.45);
+}
+
+.pp-price-pop {
+  animation: ppPricePop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ppCartAuraShift {
+  0%, 100% {
+    transform: translate3d(-8%, -6%, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(10%, 8%, 0) scale(1.12);
+    opacity: 0.78;
+  }
+}
+
+.pp-cart-surface {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 90% 60% at 100% 0%, rgba(20, 184, 166, 0.18), transparent 62%),
+    radial-gradient(ellipse 75% 55% at 0% 100%, rgba(79, 70, 229, 0.18), transparent 65%),
+    rgba(9, 17, 32, 0.92);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow:
+    0 26px 64px -24px rgba(0, 0, 0, 0.82),
+    0 0 0 1px rgba(45, 212, 191, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  transition:
+    box-shadow 260ms ease,
+    border-color 260ms ease;
+}
+
+.pp-cart-surface:hover {
+  box-shadow:
+    0 30px 72px -24px rgba(0, 0, 0, 0.86),
+    0 0 0 1px rgba(94, 234, 212, 0.42),
+    0 0 36px -18px rgba(45, 212, 191, 0.35),
+    inset 0 1px 0 rgba(204, 251, 241, 0.14);
+}
+
+.pp-cart-surface::before {
+  content: '';
+  position: absolute;
+  inset: -35%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 22% 28%, rgba(45, 212, 191, 0.14), transparent 36%),
+    radial-gradient(circle at 78% 72%, rgba(56, 189, 248, 0.12), transparent 38%);
+  animation: ppCartAuraShift 12s ease-in-out infinite;
+  z-index: 0;
+}
+
+.pp-cart-surface > * {
+  position: relative;
+  z-index: 1;
+}
+
+.pp-cart-item-glow {
+  transition:
+    transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease,
+    background-color 200ms ease,
+    box-shadow 220ms ease;
+}
+
+.pp-cart-item-glow:hover {
+  transform: translate3d(2px, -1px, 0);
+  box-shadow: 0 10px 24px -14px rgba(45, 212, 191, 0.42);
+}
+
+.pp-input-glow {
+  transition:
+    border-color 180ms ease,
+    box-shadow 200ms ease,
+    background-color 180ms ease;
+}
+
+.pp-input-glow:focus {
+  border-color: rgba(45, 212, 191, 0.85);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.18);
+  background-color: rgba(6, 12, 24, 0.92);
+}
+
+.pp-cart-item-in {
+  animation: ppCartItemIn 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(min(var(--stagger, 0), 8) * 45ms);
+}
+
+.pp-cart-item-exit {
+  animation: ppCartItemOut 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.pp-cart-bump {
+  animation: ppCartBump 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pp-btn-shine {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms ease,
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+.pp-btn-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: translate3d(-130%, 0, 0) skewX(-20deg);
+  pointer-events: none;
+}
+
+.pp-btn-shine:hover::after {
+  animation: ppSheenSweep 760ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pp-btn-shine:hover {
+  transform: translate3d(0, -2px, 0);
+}
+
+.pp-btn-shine:active {
+  transform: translate3d(0, 0, 0) scale(0.965);
+}
+
+.pp-glow-btn {
+  background: linear-gradient(90deg, #14b8a6 0%, #2dd4bf 52%, #38bdf8 100%);
+  box-shadow: 0 10px 26px -10px rgba(45, 212, 191, 0.72);
+}
+
+.pp-glow-btn:hover {
+  box-shadow: 0 16px 34px -10px rgba(45, 212, 191, 0.9);
+}
+
+.pp-outline-btn {
+  border: 1px solid rgba(45, 212, 191, 0.48);
+  background: rgba(15, 23, 42, 0.65);
+  color: #5eead4;
+}
+
+.pp-outline-btn:hover {
+  background: rgba(20, 184, 166, 0.16);
+  border-color: rgba(94, 234, 212, 0.85);
+  color: #ccfbf1;
+  box-shadow: 0 10px 24px -10px rgba(45, 212, 191, 0.5);
+}
+
+.pp-addon-card {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease,
+    background-color 200ms ease,
+    box-shadow 240ms ease;
+}
+
+.pp-addon-card:hover {
+  transform: translate3d(0, -3px, 0);
+}
+
+.pp-qty-btn {
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.pp-qty-btn:hover:not(:disabled) {
+  transform: scale(1.08);
+}
+
+.pp-qty-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-aurora-orb-a,
+  .pp-aurora-orb-b,
+  .pp-aurora-orb-c,
+  .pp-plan-card,
+  .pp-plan-featured::before,
+  .pp-cart-surface::before,
+  .pp-price-pop,
+  .pp-cart-item-in,
+  .pp-cart-item-exit,
+  .pp-cart-bump,
+  .pp-btn-shine::after {
+    animation: none !important;
+  }
+
+  .pp-plan-card,
+  .pp-addon-card,
+  .pp-cart-item-glow,
+  .pp-input-glow,
+  .pp-btn-shine,
+  .pp-qty-btn {
+    transition: none !important;
+    transform: none !important;
+  }
+}

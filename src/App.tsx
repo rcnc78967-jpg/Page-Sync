@@ -38,6 +38,7 @@ import { PageFormModal } from './components/PageFormModal';
 import { PageInteractionsModal } from './components/PageInteractionsModal';
 import { PageSummaryView } from './components/PageSummaryView';
 import { PagesView } from './components/PagesView';
+import { PricingView } from './components/PricingView';
 import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { TermsOfServiceView } from './components/TermsOfServiceView';
 import { DataDeletionView } from './components/DataDeletionView';
@@ -150,6 +151,7 @@ type ActiveTab =
   | 'reports'
   | 'interactions'
   | 'rate-limit'
+  | 'pricing'
   | 'pages'
   | 'privacy'
   | 'terms'
@@ -240,6 +242,7 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => R
   { id: 'reports', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: Reports3D },
   { id: 'interactions', label: 'កំណត់ត្រាមិន Reply', icon: Users3D },
   { id: 'rate-limit', label: 'Rate Limit', icon: LivePulse3D },
+  { id: 'pricing', label: 'ទិញកញ្ចប់', icon: Zap3D },
   { id: 'pages', label: 'ការកំណត់', icon: Settings3D },
   { id: 'privacy', label: 'Privacy Policy', icon: Shield3D },
 ];
@@ -2727,6 +2730,17 @@ function WorkspaceShell() {
             />
           )}
 
+          {activeTab === 'pricing' && (
+            <PricingView
+              userEmail={user.email ?? ''}
+              userDisplayName={user.displayName ?? ''}
+              license={myLicense}
+              isMasterDeveloper={isMasterDeveloper}
+              developerConfig={developerConfig}
+              onBackToSettings={() => setActiveTab('pages')}
+            />
+          )}
+
           {activeTab === 'pages' && (
             <PagesView
               pages={pages}
@@ -2760,6 +2774,7 @@ function WorkspaceShell() {
               licenseEvaluation={licenseEvaluation}
               monthlyUsage={myMonthlyUsage}
               developerConfig={developerConfig}
+              onOpenPricing={() => setActiveTab('pricing')}
               onOpenDeveloperKey={() => setActiveTab('developer')}
               onEditPage={(page) => setPageModalState({ isOpen: true, editingPage: page })}
               onToggleActive={(page) => togglePageActive(page.id, !page.isActive)}

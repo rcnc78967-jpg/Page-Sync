@@ -68,6 +68,7 @@ interface PagesViewProps {
   licenseEvaluation: LicenseEvaluation;
   monthlyUsage?: MonthlyUsage | null;
   developerConfig: DeveloperContactConfig | null;
+  onOpenPricing?: () => void;
   onOpenDeveloperKey: () => void;
   onEditPage: (page: FacebookPage) => void;
   onToggleActive: (page: FacebookPage) => Promise<void>;
@@ -103,6 +104,7 @@ export function PagesView({
   licenseEvaluation,
   monthlyUsage = null,
   developerConfig,
+  onOpenPricing,
   onOpenDeveloperKey,
   onEditPage,
   onToggleActive,
@@ -342,6 +344,15 @@ export function PagesView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onOpenPricing && (
+                  <button
+                    type="button"
+                    onClick={onOpenPricing}
+                    className="btn-animated inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 whitespace-nowrap cursor-pointer"
+                  >
+                    <span>ទិញ / ដំឡើងកញ្ចប់</span>
+                  </button>
+                )}
                 {isMasterDeveloper && (
                   <button
                     type="button"
