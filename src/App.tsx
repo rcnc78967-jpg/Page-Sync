@@ -123,6 +123,7 @@ import {
   togglePageAutoSync,
   updateChatBot,
   updatePage,
+  updatePageAvatarUrl,
   upsertDailyReport,
   type MissedSlaAlertCandidate,
 } from './lib/reportService';
@@ -392,6 +393,7 @@ function WorkspaceShell() {
   const missedAlertSigRef = useRef<Map<string, string>>(new Map());
   const missedAlertSyncingRef = useRef<boolean>(false);
   const importingFbIdsRef = useRef<Set<string>>(new Set());
+  const savedAvatarByPageIdRef = useRef<Map<string, string>>(new Map());
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pagesRef = useRef<FacebookPage[]>(pages);
   const reportsRef = useRef<DailyReport[]>(reports);
@@ -967,6 +969,37 @@ function WorkspaceShell() {
     if (!authReady || !uid) return;
     void refreshFacebookStatus();
   }, [authReady, uid, refreshFacebookStatus]);
+
+  // Cache Page profile picture URLs returned by /api/facebook/pages into Supabase once (0 extra Meta API calls)
+  useEffect(() => {
+    if (!authReady || !uid || !pagesLoaded || managedFacebookPages.length === 0 || pages.length === 0) {
+      return;
+    }
+    const pictureByFbId = new Map<string, string>();
+    for (const mp of managedFacebookPages) {
+      if (mp.id && mp.pictureUrl) {
+        pictureByFbId.set(mp.id, mp.pictureUrl);
+      }
+    }
+    if (pictureByFbId.size === 0) return;
+
+    const toSave: Array<{ pageId: string; url: string }> = [];
+    for (const page of pages) {
+      if (!page.fbPageId) continue;
+      const freshUrl = pictureByFbId.get(page.fbPageId);
+      if (!freshUrl) continue;
+      const existingUrl = page.avatarUrl || '';
+      const lastAttempted = savedAvatarByPageIdRef.current.get(page.id);
+      if (existingUrl === freshUrl || lastAttempted === freshUrl) continue;
+      savedAvatarByPageIdRef.current.set(page.id, freshUrl);
+      toSave.push({ pageId: page.id, url: freshUrl });
+    }
+    if (toSave.length === 0) return;
+
+    for (const item of toSave) {
+      void updatePageAvatarUrl(item.pageId, item.url);
+    }
+  }, [authReady, uid, pagesLoaded, managedFacebookPages, pages]);
 
   // Automatically subscribe Webhook (messages + feed) & sync encrypted page_tokens
   // whenever Facebook is connected and active pages load/change — zero manual clicks needed.
@@ -2239,11 +2272,13 @@ function WorkspaceShell() {
     );
 
     if (unlinkedSameName) {
+      const nextAvatarUrl = fbPage.pictureUrl || unlinkedSameName.avatarUrl || '';
       await updatePage(uid, unlinkedSameName.id, unlinkedSameName.name, {
         name: fbPage.name,
         category: unlinkedSameName.category || fbPage.category || 'អាជីវកម្មទូទៅ',
         pageHandle: unlinkedSameName.pageHandle || fbPage.link || '',
         fbPageId: fbPage.id,
+        avatarUrl: nextAvatarUrl,
         autoSyncEnabled: true,
         dailyChatTarget: unlinkedSameName.dailyChatTarget,
         dailyCommentTarget: unlinkedSameName.dailyCommentTarget,
@@ -2254,16 +2289,19 @@ function WorkspaceShell() {
         ...unlinkedSameName,
         name: fbPage.name,
         fbPageId: fbPage.id,
+        avatarUrl: nextAvatarUrl,
         autoSyncEnabled: true,
         isActive: true,
       };
     }
 
+    const avatarUrl = fbPage.pictureUrl || '';
     const newPageId = await createPage(uid, {
       name: fbPage.name,
       category: fbPage.category || 'អាជីវកម្មទូទៅ',
       pageHandle: fbPage.link || '',
       fbPageId: fbPage.id,
+      avatarUrl,
       autoSyncEnabled: true,
       dailyChatTarget: 30,
       dailyCommentTarget: 20,
@@ -2279,6 +2317,7 @@ function WorkspaceShell() {
       category: fbPage.category || 'អាជីវកម្មទូទៅ',
       pageHandle: fbPage.link || '',
       fbPageId: fbPage.id,
+      avatarUrl,
       autoSyncEnabled: true,
       lastSyncedAt: '',
       dailyChatTarget: 30,

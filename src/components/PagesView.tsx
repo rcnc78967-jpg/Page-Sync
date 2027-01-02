@@ -17,6 +17,7 @@ import {
 import { useEffect, useState } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
+import { PageAvatar } from './PageAvatar';
 import { PWAInstallCard } from './PWAInstallUI';
 import { WebPushSettingsCard } from './WebPushSettingsCard';
 import { APP_CONTACT_EMAIL, APP_NAME } from '../lib/appVersion';
@@ -625,7 +626,10 @@ export function PagesView({
                       style={{ '--stagger': idx } as CSSProperties}
                     >
                       <td className="py-3 px-5 font-medium text-slate-900">
-                        {page.name}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PageAvatar name={page.name} src={page.avatarUrl} size="sm" />
+                          <span className="truncate">{page.name}</span>
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600">
                         <div className="flex flex-wrap items-center gap-1.5">

@@ -670,6 +670,7 @@ export function createApiApp() {
           businessId: p.businessId ?? '',
           businessName: p.businessName ?? '',
           inAccount: Boolean(p.inAccount),
+          pictureUrl: p.pictureUrl ?? '',
         })),
       });
     } catch (err) {
@@ -695,6 +696,7 @@ export function createApiApp() {
             businessId: p.businessId ?? '',
             businessName: p.businessName ?? '',
             inAccount: Boolean(p.inAccount),
+            pictureUrl: p.pictureUrl ?? '',
           })),
           rateLimited: true,
         });

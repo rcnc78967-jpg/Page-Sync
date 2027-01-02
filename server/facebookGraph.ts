@@ -17,7 +17,40 @@ interface GraphAccountsResponse extends GraphErrorPayload {
     category?: string;
     link?: string;
     access_token?: string;
+    picture?: {
+      data?: {
+        url?: string;
+        is_silhouette?: boolean;
+      };
+    };
   }>;
+}
+
+const TRUSTED_META_IMAGE_DOMAINS = [
+  'fbcdn.net',
+  'fbsbx.com',
+  'facebook.com',
+  'cdninstagram.com',
+] as const;
+
+function sanitizeMetaPictureUrl(
+  picture?: { data?: { url?: string; is_silhouette?: boolean } },
+): string {
+  const data = picture?.data;
+  if (!data || data.is_silhouette === true) return '';
+  const raw = typeof data.url === 'string' ? data.url.trim() : '';
+  if (!raw || raw.length > 500) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    const isTrusted = TRUSTED_META_IMAGE_DOMAINS.some(
+      (domain) => host === domain || host.endsWith(`.${domain}`),
+    );
+    return isTrusted ? raw : '';
+  } catch {
+    return '';
+  }
 }
 
 interface GraphConversationsResponse extends GraphErrorPayload {
@@ -178,8 +211,12 @@ async function collectPaginatedPages(
         continue;
       }
 
+      const pictureUrl = sanitizeMetaPictureUrl(item.picture);
       const existing = pageById.get(item.id);
       if (existing) {
+        if (!existing.pictureUrl && pictureUrl) {
+          existing.pictureUrl = pictureUrl;
+        }
         if (meta.assetSource === 'account') {
           existing.inAccount = true;
         } else if (meta.assetSource === 'business') {
@@ -218,6 +255,7 @@ async function collectPaginatedPages(
           businessId: meta.businessId,
           businessName: meta.businessName,
           inAccount: meta.assetSource === 'account',
+          pictureUrl: pictureUrl || undefined,
         });
       }
     }
@@ -232,7 +270,7 @@ export async function fetchManagedAssets(
   userAccessToken: string,
 ): Promise<ManagedFacebookAssetsResult> {
   const pageById = new Map<string, ManagedFacebookPageSecret>();
-  const fields = 'id,name,category,link,access_token';
+  const fields = 'id,name,category,link,access_token,picture.type(normal){url,is_silhouette}';
   let account: FacebookAccountSummary | null = null;
   const businesses: FacebookBusinessSummary[] = [];
 

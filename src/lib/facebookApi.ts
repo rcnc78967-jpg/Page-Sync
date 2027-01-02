@@ -35,6 +35,7 @@ export interface ManagedFacebookPage {
   businessId?: string;
   businessName?: string;
   inAccount?: boolean;
+  pictureUrl?: string;
 }
 
 export interface ManagedFacebookAssets {

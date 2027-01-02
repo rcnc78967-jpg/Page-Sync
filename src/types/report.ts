@@ -10,6 +10,7 @@ export const SCHEMA_LIMITS = {
   CATEGORY_MAX: 50,
   HANDLE_MAX: 80,
   FB_PAGE_ID_MAX: 64,
+  PAGE_AVATAR_URL_MAX: 500,
   LAST_SYNCED_MAX: 40,
   NOTE_MAX: 300,
   ACTOR_ID_MAX: 64,
@@ -45,6 +46,7 @@ export interface FacebookPage {
   category: string;
   pageHandle: string;
   fbPageId: string;
+  avatarUrl?: string;
   autoSyncEnabled: boolean;
   lastSyncedAt: string;
   dailyChatTarget: number;
@@ -59,6 +61,7 @@ export interface FacebookPageInput {
   category: string;
   pageHandle: string;
   fbPageId?: string;
+  avatarUrl?: string;
   autoSyncEnabled?: boolean;
   dailyChatTarget: number;
   dailyCommentTarget: number;

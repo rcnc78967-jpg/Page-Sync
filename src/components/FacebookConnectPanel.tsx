@@ -17,6 +17,7 @@ import {
   type FacebookBusinessPortfolio,
   type ManagedFacebookPage,
 } from '../lib/facebookApi';
+import { PageAvatar } from './PageAvatar';
 import type { FacebookPage } from '../types/report';
 
 interface FacebookConnectPanelProps {
@@ -353,6 +354,12 @@ export function FacebookConnectPanel({
           ) : (
             <Check3D className="w-4 h-4 mt-0.5 sm:mt-0 shrink-0" />
           )}
+
+          <PageAvatar
+            name={fbPage.name}
+            src={fbPage.pictureUrl || linkedPage?.avatarUrl}
+            size="md"
+          />
 
           <div
             className="min-w-0 cursor-pointer"

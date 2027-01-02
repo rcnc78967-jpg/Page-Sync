@@ -1152,3 +1152,9 @@ create policy "push_subscriptions_delete_own" on public.push_subscriptions for d
 revoke all on table public.push_subscriptions from anon;
 grant select, insert, update, delete on table public.push_subscriptions to authenticated, service_role;
 
+-- ============================================================
+-- 14. Cached Facebook Page Profile Pictures (Zero Extra Meta API Calls)
+-- ============================================================
+alter table public.pages
+  add column if not exists avatar_url text not null default ''
+  check (char_length(avatar_url) <= 500);

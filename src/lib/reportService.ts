@@ -63,6 +63,7 @@ function mapPageRow(d: Record<string, unknown>): FacebookPage {
     category: String(d['category'] ?? ''),
     pageHandle: String(d['page_handle'] ?? ''),
     fbPageId: String(d['fb_page_id'] ?? ''),
+    avatarUrl: String(d['avatar_url'] ?? ''),
     autoSyncEnabled: Boolean(d['auto_sync_enabled'] ?? false),
     lastSyncedAt: String(d['last_synced_at'] ?? ''),
     dailyChatTarget: Number(d['daily_chat_target'] ?? 0),
@@ -672,12 +673,25 @@ export function subscribeMissedSlaAlerts(
   };
 }
 
+function isMissingAvatarColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code ?? '');
+  const msg = String(err.message ?? '');
+  return (
+    /avatar_url/i.test(msg) &&
+    (code === '42703' || code === 'PGRST204' || /does not exist|schema cache/i.test(msg))
+  );
+}
+
+let avatarColumnUnavailable = false;
+
 export async function createPage(uid: string, input: FacebookPageInput): Promise<string> {
   const sb = requireSupabase();
   const id = generateRecordId('pg');
   const fbPageId = (input.fbPageId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
+  const avatarUrl = sanitizeHttpsUrl(input.avatarUrl, SCHEMA_LIMITS.PAGE_AVATAR_URL_MAX);
 
-  const { error } = await sb.from(PAGES_TABLE).insert({
+  const basePayload: Record<string, unknown> = {
     id,
     owner_id: uid,
     name: sanitizeText(input.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page',
@@ -689,7 +703,19 @@ export async function createPage(uid: string, input: FacebookPageInput): Promise
     daily_chat_target: clampInt(input.dailyChatTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
     daily_comment_target: clampInt(input.dailyCommentTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
     is_active: Boolean(input.isActive),
-  });
+  };
+
+  let { error } = await sb.from(PAGES_TABLE).insert(
+    !avatarColumnUnavailable && avatarUrl
+      ? { ...basePayload, avatar_url: avatarUrl }
+      : basePayload,
+  );
+
+  if (error && !avatarColumnUnavailable && isMissingAvatarColumnError(error)) {
+    avatarColumnUnavailable = true;
+    const retry = await sb.from(PAGES_TABLE).insert(basePayload);
+    error = retry.error;
+  }
 
   if (error) {
     if (error.message && error.message.includes('PAGE_TRIAL_ALREADY_USED:')) {
@@ -718,20 +744,36 @@ export async function updatePage(
   const sb = requireSupabase();
   const cleanName = sanitizeText(input.name, SCHEMA_LIMITS.PAGE_NAME_MAX) || 'Facebook Page';
   const fbPageId = (input.fbPageId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, SCHEMA_LIMITS.FB_PAGE_ID_MAX);
+  const avatarUrl =
+    input.avatarUrl !== undefined
+      ? sanitizeHttpsUrl(input.avatarUrl, SCHEMA_LIMITS.PAGE_AVATAR_URL_MAX)
+      : undefined;
 
-  const { error } = await sb
+  const basePayload: Record<string, unknown> = {
+    name: cleanName,
+    category: sanitizeText(input.category, SCHEMA_LIMITS.CATEGORY_MAX) || 'ទូទៅ',
+    page_handle: sanitizeText(input.pageHandle, SCHEMA_LIMITS.HANDLE_MAX),
+    fb_page_id: fbPageId,
+    auto_sync_enabled: Boolean(fbPageId && input.autoSyncEnabled),
+    daily_chat_target: clampInt(input.dailyChatTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
+    daily_comment_target: clampInt(input.dailyCommentTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
+    is_active: Boolean(input.isActive),
+  };
+
+  let { error } = await sb
     .from(PAGES_TABLE)
-    .update({
-      name: cleanName,
-      category: sanitizeText(input.category, SCHEMA_LIMITS.CATEGORY_MAX) || 'ទូទៅ',
-      page_handle: sanitizeText(input.pageHandle, SCHEMA_LIMITS.HANDLE_MAX),
-      fb_page_id: fbPageId,
-      auto_sync_enabled: Boolean(fbPageId && input.autoSyncEnabled),
-      daily_chat_target: clampInt(input.dailyChatTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
-      daily_comment_target: clampInt(input.dailyCommentTarget, SCHEMA_LIMITS.TARGET_MIN, SCHEMA_LIMITS.TARGET_MAX),
-      is_active: Boolean(input.isActive),
-    })
+    .update(
+      !avatarColumnUnavailable && avatarUrl
+        ? { ...basePayload, avatar_url: avatarUrl }
+        : basePayload,
+    )
     .eq('id', pageId);
+
+  if (error && !avatarColumnUnavailable && isMissingAvatarColumnError(error)) {
+    avatarColumnUnavailable = true;
+    const retry = await sb.from(PAGES_TABLE).update(basePayload).eq('id', pageId);
+    error = retry.error;
+  }
 
   if (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${PAGES_TABLE}/${pageId}`);
@@ -745,6 +787,22 @@ export async function updatePage(
       sb.from(MISSED_SLA_TABLE).update({ page_name: cleanName }).eq('owner_id', uid).eq('page_id', pageId),
     ]);
   }
+}
+
+export async function updatePageAvatarUrl(pageId: string, rawAvatarUrl: string): Promise<boolean> {
+  if (avatarColumnUnavailable) return false;
+  const avatarUrl = sanitizeHttpsUrl(rawAvatarUrl, SCHEMA_LIMITS.PAGE_AVATAR_URL_MAX);
+  if (!avatarUrl) return false;
+  const sb = requireSupabase();
+  const { error } = await sb.from(PAGES_TABLE).update({ avatar_url: avatarUrl }).eq('id', pageId);
+  if (error) {
+    if (isMissingAvatarColumnError(error)) {
+      avatarColumnUnavailable = true;
+      return false;
+    }
+    return false;
+  }
+  return true;
 }
 
 export async function togglePageActive(pageId: string, isActive: boolean): Promise<void> {

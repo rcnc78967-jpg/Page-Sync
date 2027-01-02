@@ -16,6 +16,7 @@ export interface ManagedFacebookPageSecret {
   businessId?: string;
   businessName?: string;
   inAccount?: boolean;
+  pictureUrl?: string;
 }
 
 export interface CachedDailyMetric {

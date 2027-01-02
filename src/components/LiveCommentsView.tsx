@@ -16,6 +16,7 @@ import {
 import { getTodayDateString } from '../lib/dateUtils';
 import { playNewCommentVoiceAlert } from '../lib/chatNotification';
 import { deletePageInteraction, markCommentReplyStatus } from '../lib/reportService';
+import { PageAvatar } from './PageAvatar';
 import type { FacebookPage, PageInteraction } from '../types/report';
 
 interface LiveCommentsViewProps {
@@ -76,6 +77,10 @@ export function LiveCommentsView({
 
   const todayStr = getTodayDateString();
   const pageNameById = useMemo(() => new Map(pages.map((p) => [p.id, p.name])), [pages]);
+  const pageAvatarById = useMemo(
+    () => new Map(pages.map((p) => [p.id, p.avatarUrl || ''])),
+    [pages],
+  );
 
   const allComments = useMemo(() => {
     return interactions
@@ -391,8 +396,14 @@ export function LiveCommentsView({
                           <span className="text-sm font-bold text-slate-900">
                             {item.actorName || 'អតិថិជន Facebook'}
                           </span>
-                          <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/80">
-                            {displayPage}
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/80">
+                            <PageAvatar
+                              name={displayPage}
+                              src={pageAvatarById.get(item.pageId)}
+                              size="xs"
+                              className="border-emerald-200/80"
+                            />
+                            <span>{displayPage}</span>
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
