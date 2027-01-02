@@ -32,6 +32,7 @@ import {
 } from './components/InteractionContentCell';
 import { InteractionsView } from './components/InteractionsView';
 import { LiveChatView } from './components/LiveChatView';
+import { LiveCommentsView } from './components/LiveCommentsView';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewView } from './components/OverviewView';
 import { PageFormModal } from './components/PageFormModal';
@@ -65,8 +66,11 @@ import {
 } from './lib/licenseService';
 import {
   attachAudioUnlockListeners,
+  isCommentSoundAlertEnabled,
   isSoundAlertEnabled,
   playNewChatVoiceAlert,
+  playNewCommentVoiceAlert,
+  setCommentSoundAlertEnabled,
   setSoundAlertEnabled,
   unlockAudioNotifications,
 } from './lib/chatNotification';
@@ -142,6 +146,7 @@ import type {
 type ActiveTab =
   | 'overview'
   | 'live-chat'
+  | 'live-comments'
   | 'page-summary'
   | 'auto-reports'
   | 'responder-report'
@@ -233,6 +238,7 @@ function saveDismissedAlertIds(uid: string, ids: Set<string>): void {
 const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => ReactNode }[] = [
   { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ', icon: Dashboard3D },
   { id: 'live-chat', label: 'Live Chat', icon: Chat3D },
+  { id: 'live-comments', label: 'Comment ផ្ទាល់', icon: Comment3D },
   { id: 'page-summary', label: 'សង្ខេបតាម Page', icon: Briefcase3D },
   { id: 'auto-reports', label: 'របាយការណ៍ថ្ងៃថ្មី', icon: Zap3D },
   { id: 'responder-report', label: 'តាមដានអ្នកឆ្លើយតប', icon: Clock3D },
@@ -313,11 +319,19 @@ function WorkspaceShell() {
   const [soundAlertEnabled, setSoundAlertEnabledState] = useState<boolean>(() =>
     isSoundAlertEnabled(),
   );
+  const [commentSoundEnabled, setCommentSoundEnabledState] = useState<boolean>(() =>
+    isCommentSoundAlertEnabled(),
+  );
   const [signingOut, setSigningOut] = useState(false);
   const [newChatAlertBanner, setNewChatAlertBanner] = useState<{
     interaction: PageInteraction;
     actorName: string;
     pageName: string;
+  } | null>(null);
+  const [newCommentAlertBanner, setNewCommentAlertBanner] = useState<{
+    actorName: string;
+    pageName: string;
+    message: string;
   } | null>(null);
   const autoSyncedKeysRef = useRef<Set<string>>(new Set());
   const maxSyncedWindowRef = useRef<Map<string, { days: number; syncedAtMs: number }>>(new Map());
@@ -344,11 +358,16 @@ function WorkspaceShell() {
   const knownInteractionIdsRef = useRef<Map<string, string>>(new Map());
   const interactionsBaselineReadyRef = useRef<boolean>(false);
   const soundAlertEnabledRef = useRef<boolean>(soundAlertEnabled);
+  const commentSoundEnabledRef = useRef<boolean>(commentSoundEnabled);
   const lastSoundAlertByKeyRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     soundAlertEnabledRef.current = soundAlertEnabled;
   }, [soundAlertEnabled]);
+
+  useEffect(() => {
+    commentSoundEnabledRef.current = commentSoundEnabled;
+  }, [commentSoundEnabled]);
 
   useEffect(() => {
     setSyncSourceStats(loadSyncSourceStats(uid ?? ''));
@@ -694,6 +713,33 @@ function WorkspaceShell() {
 
       if (prevSig === stateSig) continue;
 
+      if (item.interactionType === 'comment' && prevSig === undefined && !item.repliedAt) {
+        const cmtOccurredMs = item.occurredAt ? Date.parse(item.occurredAt) : Number.NaN;
+        const cmtIsFresh = Number.isNaN(cmtOccurredMs)
+          ? item.date === todayStr
+          : nowMs - cmtOccurredMs <= NEW_CHAT_ALERT_WINDOW_MS;
+        if (cmtIsFresh) {
+          const displayPage =
+            pagesRef.current.find((p) => p.id === item.pageId)?.name ?? item.pageName;
+          const actorName = item.actorName || 'អតិថិជន Facebook';
+          setNewCommentAlertBanner({
+            actorName,
+            pageName: displayPage,
+            message: item.message || '',
+          });
+          const cmtDedupKey = `cmt_${item.pageId}_${item.externalId}`;
+          const lastCmtPlayedAt = lastSoundAlertByKeyRef.current.get(cmtDedupKey) ?? 0;
+          if (commentSoundEnabled && nowMs - lastCmtPlayedAt >= 10_000) {
+            lastSoundAlertByKeyRef.current.set(cmtDedupKey, nowMs);
+            void playNewCommentVoiceAlert({
+              actorName,
+              pageName: displayPage,
+            });
+          }
+        }
+        continue;
+      }
+
       const isCustomerMessage =
         item.interactionType === 'chat' &&
         (item.latestSenderRole === 'customer' ||
@@ -752,7 +798,7 @@ function WorkspaceShell() {
         });
       }
     }
-  }, [uid, interactionsLoaded, interactions, soundAlertEnabled]);
+  }, [uid, interactionsLoaded, interactions, soundAlertEnabled, commentSoundEnabled]);
 
   // Monitor interactions and automatically archive >=15m unreplied or replied-late incidents to the Missed SLA Album
   useEffect(() => {
@@ -1314,7 +1360,74 @@ function WorkspaceShell() {
       },
       savedToFirestore = false,
     ) => {
-      if (closed || ev.interactionType !== 'chat') return;
+      if (closed) return;
+
+      // Real-time feed Comment from Meta Webhook (<1s, 0% Rate Limit, even without Auto Comment rules)
+      if (ev.interactionType === 'comment') {
+        const commentPage = pagesRef.current.find(
+          (p) => p.isActive && p.fbPageId === ev.fbPageId,
+        );
+        if (!commentPage) return;
+
+        const cmtOccurredAt = ev.occurredAt || new Date().toISOString();
+        const cmtDate = cmtOccurredAt.slice(0, 10) || getTodayDateString();
+        const cmtActorName = (ev.actorName || '').trim() || 'អតិថិជន Facebook';
+        const cmtMessage = (ev.message || '').trim();
+        const cmtId = `${commentPage.id}_${ev.externalId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+
+        const nextCommentItem: PageInteraction = {
+          id: cmtId,
+          ownerId: uid,
+          pageId: commentPage.id,
+          fbPageId: commentPage.fbPageId,
+          pageName: commentPage.name,
+          interactionType: 'comment',
+          externalId: ev.externalId,
+          actorId: ev.actorId || '',
+          actorName: cmtActorName,
+          message: cmtMessage,
+          date: cmtDate,
+          occurredAt: cmtOccurredAt,
+          permalinkUrl: ev.permalinkUrl || '',
+          responderId: '',
+          responderName: '',
+          replyMessage: '',
+          repliedAt: '',
+          latestSenderRole: 'customer',
+          latestSenderName: cmtActorName,
+          replyToName: '',
+          createdAt: cmtOccurredAt,
+          updatedAt: cmtOccurredAt,
+        };
+
+        setInteractions((prev) => {
+          const exists = prev.some((it) => it.id === cmtId);
+          if (exists) return prev;
+          return [nextCommentItem, ...prev];
+        });
+
+        setNewCommentAlertBanner({
+          actorName: cmtActorName,
+          pageName: commentPage.name,
+          message: cmtMessage,
+        });
+
+        const nowMs = Date.now();
+        const cmtDedupKey = `cmt_${commentPage.id}_${ev.externalId}`;
+        const lastCmtPlayedAt = lastSoundAlertByKeyRef.current.get(cmtDedupKey) ?? 0;
+        if (nowMs - lastCmtPlayedAt >= 10_000) {
+          lastSoundAlertByKeyRef.current.set(cmtDedupKey, nowMs);
+          if (commentSoundEnabledRef.current) {
+            void playNewCommentVoiceAlert({
+              actorName: cmtActorName,
+              pageName: commentPage.name,
+            });
+          }
+        }
+        return;
+      }
+
+      if (ev.interactionType !== 'chat') return;
       const targetPage = pagesRef.current.find(
         (p) => p.isActive && p.autoSyncEnabled && p.fbPageId === ev.fbPageId,
       );
@@ -2169,6 +2282,19 @@ function WorkspaceShell() {
     }
   };
 
+  const handleToggleCommentSoundAlert = async () => {
+    const next = !commentSoundEnabled;
+    setCommentSoundEnabledState(next);
+    setCommentSoundAlertEnabled(next);
+    if (next) {
+      await unlockAudioNotifications();
+      void playNewCommentVoiceAlert({
+        actorName: 'សាកល្បង',
+        pageName: 'PagePulse',
+      });
+    }
+  };
+
   const handleSignOut = async () => {
     if (signingOut) return;
     setSigningOut(true);
@@ -2478,6 +2604,58 @@ function WorkspaceShell() {
             </div>
           )}
 
+          {newCommentAlertBanner && activeTab !== 'live-comments' && (
+            <div className="mb-4 animate-card-in rounded-xl border border-emerald-300 bg-gradient-to-r from-emerald-50 via-white to-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative shrink-0">
+                  <Comment3D className="w-8 h-8" />
+                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-500 animate-ping" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-emerald-900">
+                    មាន Comment ថ្មីចូល! (0% Rate Limit)
+                  </div>
+                  <div className="text-xs text-slate-700 truncate">
+                    ពី <strong className="text-slate-900">{newCommentAlertBanner.actorName}</strong> នៅលើ{' '}
+                    <strong className="text-emerald-700">{newCommentAlertBanner.pageName}</strong>
+                    {newCommentAlertBanner.message ? ` — "${newCommentAlertBanner.message}"` : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('live-comments');
+                    setNewCommentAlertBanner(null);
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap cursor-pointer"
+                >
+                  មើល Comment ឥឡូវ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewCommentAlertBanner(null)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-lg cursor-pointer"
+                >
+                  បិទ
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'live-comments' && (
+            <LiveCommentsView
+              pages={pages}
+              interactions={interactions}
+              loading={loadingData}
+              responderName={user.displayName || user.email || 'អ្នកឆ្លើយតប Page'}
+              commentSoundEnabled={commentSoundEnabled}
+              onToggleCommentSound={handleToggleCommentSoundAlert}
+              onOpenAutoComment={() => setActiveTab('auto-comment')}
+            />
+          )}
+
           {activeTab === 'live-chat' && (
             <LiveChatView
               pages={pages}
@@ -2768,6 +2946,8 @@ function WorkspaceShell() {
               }}
               soundAlertEnabled={soundAlertEnabled}
               onToggleSoundAlert={handleToggleSoundAlert}
+              commentSoundEnabled={commentSoundEnabled}
+              onToggleCommentSound={handleToggleCommentSoundAlert}
               userEmail={user.email ?? ''}
               isMasterDeveloper={isMasterDeveloper}
               license={myLicense}

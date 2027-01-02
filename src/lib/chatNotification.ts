@@ -1,4 +1,5 @@
 const SOUND_ALERT_STORAGE_KEY = 'pagepulse_sound_alert_enabled';
+const COMMENT_SOUND_ALERT_STORAGE_KEY = 'pagepulse_comment_sound_alert_enabled';
 
 let sharedAudioContext: AudioContext | null = null;
 let listenersAttached = false;
@@ -33,6 +34,25 @@ export function setSoundAlertEnabled(enabled: boolean): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(SOUND_ALERT_STORAGE_KEY, String(enabled));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function isCommentSoundAlertEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(COMMENT_SOUND_ALERT_STORAGE_KEY);
+    return raw === null ? true : raw === 'true';
+  } catch {
+    return true;
+  }
+}
+
+export function setCommentSoundAlertEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(COMMENT_SOUND_ALERT_STORAGE_KEY, String(enabled));
   } catch {
     // Ignore storage error
   }
@@ -95,6 +115,40 @@ function playCrispChime(ctx: AudioContext): void {
 
       osc.start(now + note.start);
       osc.stop(now + note.start + note.duration + 0.02);
+    }
+  } catch {
+    // Ignore Web Audio errors
+  }
+}
+
+/**
+ * Distinct warm double-bell chime for incoming Page Comments so responders
+ * immediately tell Comment apart from Chat's bright ascending triangle ping.
+ */
+function playCommentChime(ctx: AudioContext): void {
+  try {
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 659.25, start: 0, duration: 0.22, gain: 0.24 }, // E5
+      { freq: 493.88, start: 0.17, duration: 0.24, gain: 0.22 }, // B4
+      { freq: 659.25, start: 0.36, duration: 0.32, gain: 0.26 }, // E5 soft confirm
+    ];
+
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gainNode = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+
+      gainNode.gain.setValueAtTime(0.0001, now + note.start);
+      gainNode.gain.exponentialRampToValueAtTime(note.gain, now + note.start + 0.02);
+      gainNode.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.duration);
+
+      osc.connect(gainNode);
+      gainNode.connect(ctx.destination);
+
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.duration + 0.03);
     }
   } catch {
     // Ignore Web Audio errors
@@ -340,6 +394,7 @@ function buildSpeechSegments(
   rawActorName: string,
   rawPageName: string,
   voiceMap: Record<AlertVoiceLang, SpeechSynthesisVoice | null>,
+  kind: 'chat' | 'comment' = 'chat',
 ): SpeechSegment[] {
   const cleanActor = sanitizeForSpeech(rawActorName);
   const cleanPage = sanitizeForSpeech(rawPageName);
@@ -369,12 +424,12 @@ function buildSpeechSegments(
   const resolveNameSegments = (
     raw: string,
     isPlaceholder: boolean,
-    kind: 'actor' | 'page',
+    role: 'actor' | 'page',
   ): SpeechSegment[] => {
     if (isPlaceholder || !isReadableWithVoices(raw, voiceMap)) {
       return [
         {
-          text: kind === 'actor' ? getDefaultCustomerLabel(frameLang) : getDefaultPageLabel(frameLang),
+          text: role === 'actor' ? getDefaultCustomerLabel(frameLang) : getDefaultPageLabel(frameLang),
           lang: frameLang,
         },
       ];
@@ -383,7 +438,7 @@ function buildSpeechSegments(
     if (mixed.length > 0) return mixed;
     return [
       {
-        text: kind === 'actor' ? getDefaultCustomerLabel(frameLang) : getDefaultPageLabel(frameLang),
+        text: role === 'actor' ? getDefaultCustomerLabel(frameLang) : getDefaultPageLabel(frameLang),
         lang: frameLang,
       },
     ];
@@ -394,6 +449,33 @@ function buildSpeechSegments(
   const hasSpecificPage = !pageIsPlaceholder && isReadableWithVoices(cleanPage, voiceMap);
 
   const segments: SpeechSegment[] = [];
+
+  if (kind === 'comment') {
+    if (frameLang === 'km') {
+      pushMergedSegment(segments, 'មានខមិនថ្មីពី', 'km');
+      for (const seg of actorSegments) pushMergedSegment(segments, seg.text, seg.lang);
+      if (hasSpecificPage) {
+        pushMergedSegment(segments, 'នៅលើផេក', 'km');
+        for (const seg of pageSegments) pushMergedSegment(segments, seg.text, seg.lang);
+      }
+    } else if (frameLang === 'ko') {
+      for (const seg of actorSegments) pushMergedSegment(segments, seg.text, seg.lang);
+      pushMergedSegment(segments, '님이', 'ko');
+      if (hasSpecificPage) {
+        for (const seg of pageSegments) pushMergedSegment(segments, seg.text, seg.lang);
+        pushMergedSegment(segments, '에', 'ko');
+      }
+      pushMergedSegment(segments, '새 댓글을 남겼습니다', 'ko');
+    } else {
+      pushMergedSegment(segments, 'New comment from', 'en');
+      for (const seg of actorSegments) pushMergedSegment(segments, seg.text, seg.lang);
+      if (hasSpecificPage) {
+        pushMergedSegment(segments, 'on', 'en');
+        for (const seg of pageSegments) pushMergedSegment(segments, seg.text, seg.lang);
+      }
+    }
+    return segments;
+  }
 
   if (frameLang === 'km') {
     pushMergedSegment(segments, 'មានឆាតថ្មីចូលពី', 'km');
@@ -433,11 +515,18 @@ const RATE_BY_LANG: Record<AlertVoiceLang, number> = {
   en: 1.05,
 };
 
+const COMMENT_RATE_BY_LANG: Record<AlertVoiceLang, number> = {
+  km: 0.93,
+  ko: 0.97,
+  en: 0.99,
+};
+
 function speakSegmentsSequentially(
   synth: SpeechSynthesis,
   segments: SpeechSegment[],
   voiceMap: Record<AlertVoiceLang, SpeechSynthesisVoice | null>,
   token: number,
+  kind: 'chat' | 'comment' = 'chat',
 ): void {
   let index = 0;
 
@@ -455,8 +544,9 @@ function speakSegmentsSequentially(
     } else {
       utterance.lang = LOCALE_BY_LANG[segment.lang];
     }
-    utterance.rate = RATE_BY_LANG[segment.lang];
-    utterance.pitch = 1.02;
+    utterance.rate =
+      kind === 'comment' ? COMMENT_RATE_BY_LANG[segment.lang] : RATE_BY_LANG[segment.lang];
+    utterance.pitch = kind === 'comment' ? 0.88 : 1.05;
     utterance.volume = 0.95;
 
     let advanced = false;
@@ -484,11 +574,19 @@ function speakSegmentsSequentially(
   playNext();
 }
 
-export async function playNewChatVoiceAlert(details: {
-  actorName: string;
-  pageName: string;
-}): Promise<void> {
-  if (typeof window === 'undefined' || !isSoundAlertEnabled()) return;
+async function playAlertByKind(
+  kind: 'chat' | 'comment',
+  details: {
+    actorName: string;
+    pageName: string;
+    forceTest?: boolean;
+  },
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (!details.forceTest) {
+    if (kind === 'comment' && !isCommentSoundAlertEnabled()) return;
+    if (kind === 'chat' && !isSoundAlertEnabled()) return;
+  }
 
   const ctx = getAudioContext();
   if (ctx) {
@@ -500,7 +598,8 @@ export async function playNewChatVoiceAlert(details: {
       }
     }
     if (ctx.state === 'running') {
-      playCrispChime(ctx);
+      if (kind === 'comment') playCommentChime(ctx);
+      else playCrispChime(ctx);
     }
   }
 
@@ -521,14 +620,33 @@ export async function playNewChatVoiceAlert(details: {
       en: findBestVoice(voices, 'en'),
     };
 
-    const segments = buildSpeechSegments(details.actorName, details.pageName, voiceMap);
+    const segments = buildSpeechSegments(details.actorName, details.pageName, voiceMap, kind);
     if (segments.length === 0) return;
 
-    window.setTimeout(() => {
-      if (token !== activePlaybackToken) return;
-      speakSegmentsSequentially(synth, segments, voiceMap, token);
-    }, 220);
+    window.setTimeout(
+      () => {
+        if (token !== activePlaybackToken) return;
+        speakSegmentsSequentially(synth, segments, voiceMap, token, kind);
+      },
+      kind === 'comment' ? 380 : 220,
+    );
   } catch {
     // Ignore speech synthesis errors
   }
+}
+
+export async function playNewChatVoiceAlert(details: {
+  actorName: string;
+  pageName: string;
+  forceTest?: boolean;
+}): Promise<void> {
+  return playAlertByKind('chat', details);
+}
+
+export async function playNewCommentVoiceAlert(details: {
+  actorName: string;
+  pageName: string;
+  forceTest?: boolean;
+}): Promise<void> {
+  return playAlertByKind('comment', details);
 }

@@ -62,6 +62,7 @@ import {
   getDataDeletionRequestStatus,
   isSupabaseAdminConfigured,
   lookupExistingCustomerNamesInSupabase,
+  persistFeedCommentsToSupabase,
   persistWebhookEventsToSupabase,
   updateCustomerActorNameInSupabase,
   verifySupabaseAccessToken,
@@ -870,27 +871,64 @@ export function createApiApp() {
       }
 
       const feedComments = processMetaFeedComments(req.body);
-      if (feedComments.length > 0 && isSupabaseAdminConfigured()) {
-        if (signatureVerified) {
-          const enqueued = await enqueueAutoCommentJobs(feedComments);
-          if (enqueued.enqueuedCount > 0) {
-            // Vercel freezes functions after returning 200; wait briefly for short delays (<= 4s) so Auto Reply fires immediately
-            const waitSec =
-              enqueued.minDelaySeconds !== null && enqueued.minDelaySeconds > 0
-                ? Math.min(enqueued.minDelaySeconds, 4)
-                : 0;
-            if (waitSec > 0) {
-              await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+      if (feedComments.length > 0) {
+        // Persist & broadcast ALL incoming feed comments immediately (<1s, 0% Meta API rate limit)
+        // even when no Auto Comment rule exists yet.
+        let savedCommentKeys = new Set<string>();
+        if (signatureVerified && isSupabaseAdminConfigured()) {
+          const persistedComments = await persistFeedCommentsToSupabase(feedComments);
+          savedCommentKeys = persistedComments.savedCommentKeys;
+        }
+
+        const commentReceivedAt = new Date().toISOString();
+        for (const cmt of feedComments) {
+          const externalId = `cmt_${cmt.commentId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+          const fallbackPermalink =
+            cmt.postId && /^[0-9_]+$/.test(cmt.postId)
+              ? `https://www.facebook.com/${cmt.postId}`
+              : '';
+          const commentEvent = {
+            fbPageId: cmt.fbPageId,
+            interactionType: 'comment' as const,
+            externalId,
+            actorId: cmt.commenterId,
+            actorName: cmt.commenterName,
+            message: cmt.message,
+            occurredAt: cmt.occurredAt,
+            isReply: false,
+            permalinkUrl: cmt.permalinkUrl || fallbackPermalink,
+          };
+          const commentKey = webhookEventKey(commentEvent);
+          broadcastPageUpdateToSse(cmt.fbPageId, {
+            reason: 'webhook_comment',
+            event: commentEvent,
+            savedToFirestore: savedCommentKeys.has(commentKey),
+            receivedAt: commentReceivedAt,
+          });
+        }
+
+        if (isSupabaseAdminConfigured()) {
+          if (signatureVerified) {
+            const enqueued = await enqueueAutoCommentJobs(feedComments);
+            if (enqueued.enqueuedCount > 0) {
+              // Vercel freezes functions after returning 200; wait briefly for short delays (<= 4s) so Auto Reply fires immediately
+              const waitSec =
+                enqueued.minDelaySeconds !== null && enqueued.minDelaySeconds > 0
+                  ? Math.min(enqueued.minDelaySeconds, 4)
+                  : 0;
+              if (waitSec > 0) {
+                await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+              }
+              await processDueCommentQueueJobs({
+                limit: 5,
+                ignoreSchedule: enqueued.minDelaySeconds !== null && enqueued.minDelaySeconds <= 4,
+              });
             }
-            await processDueCommentQueueJobs({
-              limit: 5,
-              ignoreSchedule: enqueued.minDelaySeconds !== null && enqueued.minDelaySeconds <= 4,
-            });
+          } else {
+            console.warn(
+              '[webhook] Skipping Auto Comment enqueue because FACEBOOK_APP_SECRET is not configured for signature verification.',
+            );
           }
-        } else {
-          console.warn(
-            '[webhook] Skipping Auto Comment enqueue because FACEBOOK_APP_SECRET is not configured for signature verification.',
-          );
         }
       }
 

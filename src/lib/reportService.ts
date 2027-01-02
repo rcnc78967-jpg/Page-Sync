@@ -1304,6 +1304,40 @@ export async function recordInteractionReply(
   if (error) handleFirestoreError(error, OperationType.UPDATE, `${INTERACTIONS_TABLE}/${interactionId}`);
 }
 
+export async function markCommentReplyStatus(
+  interactionId: string,
+  replied: boolean,
+  responderName?: string,
+): Promise<void> {
+  if (!SCHEMA_LIMITS.ID_PATTERN.test(interactionId)) {
+    throw new Error('លេខសម្គាល់ Comment មិនត្រឹមត្រូវ');
+  }
+  const sb = requireSupabase();
+  const cleanResponder =
+    sanitizeText(responderName || '', SCHEMA_LIMITS.ACTOR_NAME_MAX) || 'អ្នកឆ្លើយតប Page';
+  const payload: Record<string, unknown> = replied
+    ? {
+        responder_name: cleanResponder,
+        replied_at: new Date().toISOString(),
+        latest_sender_role: 'responder',
+        latest_sender_name: cleanResponder,
+      }
+    : {
+        responder_id: '',
+        responder_name: '',
+        reply_message: '',
+        replied_at: '',
+        latest_sender_role: 'customer',
+      };
+  const { error } = await sb
+    .from(INTERACTIONS_TABLE)
+    .update(payload)
+    .eq('id', interactionId);
+  if (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${INTERACTIONS_TABLE}/${interactionId}`);
+  }
+}
+
 export function buildMissedSlaAlertId(
   interactionId: string,
   occurredAt: string,

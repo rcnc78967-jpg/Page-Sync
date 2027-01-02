@@ -406,6 +406,7 @@ export function PricingView({
   const [formError, setFormError] = useState<string | null>(null);
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [submittedOrder, setSubmittedOrder] = useState<PackageOrder | null>(null);
+  const [submittedSummaryText, setSubmittedSummaryText] = useState<string>('');
   const [copiedOrderCode, setCopiedOrderCode] = useState(false);
   const cartSectionRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -697,13 +698,39 @@ export function PricingView({
         }
         return;
       }
+      const snapshotSummary = orderSummaryText;
       setSubmittedOrder(res.order);
+      setSubmittedSummaryText(snapshotSummary);
+
+      // Clear all cart items & form inputs immediately after successful submission
+      setCart((prev) => ({
+        ...prev,
+        selectedPackageId: null,
+        addons: {
+          extra_pages: 0,
+          extra_messages: 0,
+          setup_service: 0,
+        },
+        contactName: '',
+        contactEmail: '',
+        contactHandle: '',
+        note: '',
+      }));
+      setExitingKeys({});
+      setFormError(null);
+      bumpCart();
+      try {
+        window.localStorage.removeItem(CART_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+
       if (!opts?.silent) {
         showToast(`បានផ្ញើសំណើ ${res.order.orderCode} ទៅ Key Developer រួចរាល់!`);
         if (!opts?.skipClipboard) {
           try {
             await navigator.clipboard.writeText(
-              `លេខកូដបញ្ជាទិញ: ${res.order.orderCode}\n${orderSummaryText}`,
+              `លេខកូដបញ្ជាទិញ: ${res.order.orderCode}\n${snapshotSummary}`,
             );
           } catch {
             // Ignore clipboard denial
@@ -728,7 +755,8 @@ export function PricingView({
 
   const submittedTelegramHref = useMemo(() => {
     if (!submittedOrder) return orderHref;
-    const msg = `លេខកូដបញ្ជាទិញ: ${submittedOrder.orderCode}\n${orderSummaryText}`;
+    const summary = submittedSummaryText || orderSummaryText;
+    const msg = `លេខកូដបញ្ជាទិញ: ${submittedOrder.orderCode}\n${summary}`;
     if (telegramBaseUrl) {
       const sep = telegramBaseUrl.includes('?') ? '&' : '?';
       return `${telegramBaseUrl}${sep}text=${encodeURIComponent(msg)}`;
@@ -736,7 +764,7 @@ export function PricingView({
     return `mailto:${APP_CONTACT_EMAIL}?subject=${encodeURIComponent(
       `បញ្ជាទិញ ${APP_NAME} ${submittedOrder.orderCode}`,
     )}&body=${encodeURIComponent(msg)}`;
-  }, [submittedOrder, orderHref, orderSummaryText, telegramBaseUrl]);
+  }, [submittedOrder, submittedSummaryText, orderHref, orderSummaryText, telegramBaseUrl]);
 
   const currentTier: PlanTier = isMasterDeveloper
     ? 'developer'

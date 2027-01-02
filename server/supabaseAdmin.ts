@@ -231,8 +231,10 @@ function toLocalDateKey(iso: string): string {
 async function getActivePagesByFbId(
   admin: SupabaseClient,
   fbPageId: string,
+  includeAllActive = false,
 ): Promise<AdminCachedPage[]> {
-  const cached = pageCache.get(fbPageId);
+  const cacheKey = includeAllActive ? `${fbPageId}:all` : fbPageId;
+  const cached = pageCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAtMs < PAGES_CACHE_TTL_MS) {
     return cached.pages;
   }
@@ -249,7 +251,8 @@ async function getActivePagesByFbId(
 
   const pages: AdminCachedPage[] = [];
   for (const row of (data || []) as Array<Record<string, unknown>>) {
-    if (row['is_active'] === false || row['auto_sync_enabled'] === false) continue;
+    if (row['is_active'] === false) continue;
+    if (!includeAllActive && row['auto_sync_enabled'] === false) continue;
     const id = typeof row['id'] === 'string' ? row['id'] : '';
     const ownerId = typeof row['owner_id'] === 'string' ? row['owner_id'] : '';
     if (!id || !ownerId) continue;
@@ -261,7 +264,7 @@ async function getActivePagesByFbId(
     });
   }
 
-  pageCache.set(fbPageId, { fetchedAtMs: Date.now(), pages });
+  pageCache.set(cacheKey, { fetchedAtMs: Date.now(), pages });
   return pages;
 }
 
@@ -269,6 +272,116 @@ export function webhookEventKey(
   ev: Pick<WebhookRealtimeEvent, 'fbPageId' | 'externalId' | 'occurredAt'>,
 ): string {
   return `${ev.fbPageId}|${ev.externalId}|${ev.occurredAt}`;
+}
+
+export interface FeedCommentWebhookInput {
+  fbPageId: string;
+  commentId: string;
+  postId: string;
+  parentId: string;
+  commenterId: string;
+  commenterName: string;
+  message: string;
+  occurredAt: string;
+  permalinkUrl: string;
+}
+
+export async function persistFeedCommentsToSupabase(
+  comments: FeedCommentWebhookInput[],
+): Promise<{
+  savedCommentKeys: Set<string>;
+  savedCount: number;
+}> {
+  const savedCommentKeys = new Set<string>();
+  if (comments.length === 0) {
+    return { savedCommentKeys, savedCount: 0 };
+  }
+
+  const admin = getSupabaseAdmin();
+  if (!admin) {
+    return { savedCommentKeys, savedCount: 0 };
+  }
+
+  let savedCount = 0;
+
+  for (const cmt of comments) {
+    if (!cmt.fbPageId || !cmt.commentId) continue;
+    try {
+      const targetPages = await getActivePagesByFbId(admin, cmt.fbPageId, true);
+      if (targetPages.length === 0) continue;
+
+      const rawExternalId = `cmt_${cmt.commentId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+      if (!rawExternalId || !ID_PATTERN.test(rawExternalId)) continue;
+
+      const actorId = (cmt.commenterId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      const actorName = sanitizeText(cmt.commenterName || '', 120) || 'អតិថិជន Facebook';
+      const msgText = sanitizeText(cmt.message || '', 300);
+      const occurredAt = sanitizeText(cmt.occurredAt || new Date().toISOString(), 40);
+      const rawPermalink = sanitizeHttpsUrl(cmt.permalinkUrl, 300);
+      const fallbackPermalink =
+        cmt.postId && /^[0-9_]+$/.test(cmt.postId)
+          ? `https://www.facebook.com/${cmt.postId}`
+          : '';
+      const permalinkUrl = (rawPermalink || fallbackPermalink).slice(0, 300);
+      const dateKey = DATE_PATTERN.test(toLocalDateKey(occurredAt))
+        ? toLocalDateKey(occurredAt)
+        : toLocalDateKey(new Date().toISOString());
+
+      let savedAny = false;
+      for (const page of targetPages) {
+        const directId = buildInteractionId(page.id, rawExternalId);
+        const { error } = await admin.from('page_interactions').upsert(
+          {
+            id: directId,
+            owner_id: page.ownerId,
+            page_id: page.id,
+            fb_page_id: page.fbPageId.slice(0, 64),
+            page_name: page.name,
+            interaction_type: 'comment',
+            external_id: rawExternalId,
+            actor_id: actorId,
+            actor_name: actorName,
+            message: msgText,
+            date: dateKey,
+            occurred_at: occurredAt,
+            permalink_url: permalinkUrl,
+            responder_id: '',
+            responder_name: '',
+            reply_message: '',
+            replied_at: '',
+            media_type: '',
+            media_url: '',
+            latest_sender_role: 'customer',
+            latest_sender_name: actorName,
+          },
+          { onConflict: 'id', ignoreDuplicates: true },
+        );
+        if (error) {
+          console.error('[supabaseAdmin] Failed to persist feed comment:', error.code || error.message);
+          continue;
+        }
+        savedAny = true;
+      }
+
+      if (savedAny) {
+        savedCount += 1;
+        savedCommentKeys.add(
+          webhookEventKey({
+            fbPageId: cmt.fbPageId,
+            externalId: rawExternalId,
+            occurredAt,
+          }),
+        );
+      }
+    } catch (err) {
+      console.error(
+        '[supabaseAdmin] Feed comment persist error:',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  return { savedCommentKeys, savedCount };
 }
 
 export async function persistWebhookEventsToSupabase(

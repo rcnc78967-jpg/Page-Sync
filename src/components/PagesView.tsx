@@ -21,6 +21,8 @@ import { PWAInstallCard } from './PWAInstallUI';
 import { APP_CONTACT_EMAIL, APP_NAME } from '../lib/appVersion';
 import {
   getAvailableAlertVoiceLanguages,
+  playNewChatVoiceAlert,
+  playNewCommentVoiceAlert,
   type AlertVoiceLang,
 } from '../lib/chatNotification';
 import { formatNumber, getTodayDateString } from '../lib/dateUtils';
@@ -62,6 +64,8 @@ interface PagesViewProps {
   onToggleAutoSync: (page: FacebookPage) => Promise<void>;
   soundAlertEnabled: boolean;
   onToggleSoundAlert: () => Promise<void>;
+  commentSoundEnabled: boolean;
+  onToggleCommentSound: () => Promise<void>;
   userEmail: string;
   isMasterDeveloper: boolean;
   license: UserLicense | null;
@@ -98,6 +102,8 @@ export function PagesView({
   onToggleAutoSync,
   soundAlertEnabled,
   onToggleSoundAlert,
+  commentSoundEnabled,
+  onToggleCommentSound,
   userEmail,
   isMasterDeveloper,
   license,
@@ -240,60 +246,138 @@ export function PagesView({
       </div>
 
       <div
-        className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+        className="animate-card-in card-hover-lift bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
         style={{ '--stagger': 2 } as CSSProperties}
       >
-        <div className="flex items-start gap-3 min-w-0">
-          <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-              soundAlertEnabled
-                ? 'bg-purple-50 border-purple-200'
-                : 'bg-slate-50 border-slate-200'
-            }`}
-          >
-            <Volume3D className={`w-5 h-5 ${soundAlertEnabled ? '' : 'opacity-45'}`} />
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                soundAlertEnabled
+                  ? 'bg-purple-50 border-purple-200'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <Volume3D className={`w-5 h-5 ${soundAlertEnabled ? '' : 'opacity-45'}`} />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                សំឡេងជូនដំណឹង Chat ថ្មី
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                សំឡេងខ្ពស់ស្រទន់ + អាន «មានឆាតថ្មីចូលពី...» (ខ្មែរ / អង់គ្លេស / កូរ៉េ)
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">
+                {supportedVoiceLabels.length > 0
+                  ? `សំឡេងលើឧបករណ៍នេះ៖ ${supportedVoiceLabels.join(', ')}`
+                  : 'ឧបករណ៍នេះមិនទាន់មានសំឡេងអានដំឡើងទេ'}
+                {!voiceLangs.km
+                  ? ' (មិនទាន់មានសំឡេងខ្មែរ — នឹងប្រើអង់គ្លេសជំនួស)'
+                  : ''}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-semibold text-slate-900">
-              សំឡេងជូនដំណឹង Chat ថ្មី
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              ចាប់អក្សរស្វ័យប្រវត្តិ (ខ្មែរ / អង់គ្លេស / កូរ៉េ) ពេលមាន Chat ថ្មីចូល
-            </p>
-            <p className="text-[11px] text-slate-400 mt-1">
-              {supportedVoiceLabels.length > 0
-                ? `សំឡេងលើឧបករណ៍នេះ៖ ${supportedVoiceLabels.join(', ')}`
-                : 'ឧបករណ៍នេះមិនទាន់មានសំឡេងអានដំឡើងទេ'}
-              {!voiceLangs.km
-                ? ' (មិនទាន់មានសំឡេងខ្មែរ — នឹងប្រើអង់គ្លេសជំនួស)'
-                : ''}
-            </p>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() =>
+                void playNewChatVoiceAlert({
+                  actorName: 'សុខ ដារ៉ា',
+                  pageName: pages[0]?.name || 'PagePulse',
+                  forceTest: true,
+                })
+              }
+              className="btn-animated px-3 py-2 text-xs font-semibold rounded-lg border border-purple-200 bg-purple-50/70 hover:bg-purple-100 text-purple-800 whitespace-nowrap cursor-pointer"
+            >
+              សាកសំឡេង Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => void onToggleSoundAlert()}
+              aria-pressed={soundAlertEnabled}
+              className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap transition-colors cursor-pointer ${
+                soundAlertEnabled
+                  ? 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  soundAlertEnabled ? 'bg-purple-600' : 'bg-slate-300'
+                }`}
+                aria-hidden="true"
+              >
+                <span
+                  className={`toggle-knob inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                    soundAlertEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+              <span>{soundAlertEnabled ? 'Chat: បើក' : 'Chat: បិទ'}</span>
+            </button>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void onToggleSoundAlert()}
-          aria-pressed={soundAlertEnabled}
-          className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap shrink-0 self-start sm:self-auto transition-colors cursor-pointer ${
-            soundAlertEnabled
-              ? 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
-              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-          }`}
-        >
-          <span
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-              soundAlertEnabled ? 'bg-purple-600' : 'bg-slate-300'
-            }`}
-            aria-hidden="true"
-          >
-            <span
-              className={`toggle-knob inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                soundAlertEnabled ? 'translate-x-4.5' : 'translate-x-1'
+
+        <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                commentSoundEnabled
+                  ? 'bg-emerald-50 border-emerald-200'
+                  : 'bg-slate-50 border-slate-200'
               }`}
-            />
-          </span>
-          <span>{soundAlertEnabled ? 'សំឡេង Chat ថ្មី: បើក' : 'សំឡេង Chat ថ្មី: បិទ'}</span>
-        </button>
+            >
+              <Volume3D className={`w-5 h-5 ${commentSoundEnabled ? '' : 'opacity-45'}`} />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                សំឡេងជូនដំណឹង Comment ថ្មី
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                សំឡេងកណ្ដឹងទាបដាច់ដោយឡែកពី Chat + អាន «មានខមិនថ្មីពី... នៅលើផេក...»
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() =>
+                void playNewCommentVoiceAlert({
+                  actorName: 'សុខ ដារ៉ា',
+                  pageName: pages[0]?.name || 'PagePulse',
+                  forceTest: true,
+                })
+              }
+              className="btn-animated px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 whitespace-nowrap cursor-pointer"
+            >
+              សាកសំឡេង Comment
+            </button>
+            <button
+              type="button"
+              onClick={() => void onToggleCommentSound()}
+              aria-pressed={commentSoundEnabled}
+              className={`btn-animated inline-flex items-center gap-2.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg border whitespace-nowrap transition-colors cursor-pointer ${
+                commentSoundEnabled
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  commentSoundEnabled ? 'bg-emerald-600' : 'bg-slate-300'
+                }`}
+                aria-hidden="true"
+              >
+                <span
+                  className={`toggle-knob inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                    commentSoundEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+              <span>{commentSoundEnabled ? 'Comment: បើក' : 'Comment: បិទ'}</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Add to Home Screen / Standalone App Install Card */}
