@@ -4,12 +4,14 @@ import {
   BarChart3,
   Bot,
   Check,
+  CheckCircle2,
   ChevronDown,
   Clock,
   Copy,
   Flag,
   Infinity as InfinityIcon,
   Layers,
+  Loader2,
   Lock,
   Mail,
   MessageCircle,
@@ -32,6 +34,7 @@ import {
   type PlanTier,
   type UserLicense,
 } from '../lib/licenseService';
+import { submitPackageOrder, type PackageOrder } from '../lib/ordersService';
 
 type BillingCycleId = '1m' | '3m' | '6m' | '12m';
 type PackageId = 'trial' | 'starter' | 'pro' | 'business' | 'agency';
@@ -401,6 +404,9 @@ export function PricingView({
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [submittedOrder, setSubmittedOrder] = useState<PackageOrder | null>(null);
+  const [copiedOrderCode, setCopiedOrderCode] = useState(false);
   const cartSectionRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -648,7 +654,87 @@ export function PricingView({
     }
     setFormError(null);
     void copySummaryToClipboard();
+    if (!submittedOrder && !submittingOrder) {
+      void submitCurrentOrder({ silent: true });
+    }
   };
+
+  const submitCurrentOrder = async (opts?: { silent?: boolean }) => {
+    if (totalCartItems === 0) {
+      setFormError('សូមជ្រើសរើសកញ្ចប់ ឬមុខងារបន្ថែមយ៉ាងតិច ១ ជាមុនសិន។');
+      return;
+    }
+    const cleanName = cart.contactName.trim();
+    const cleanContact = cart.contactHandle.trim();
+    const effectiveEmail = (userEmail || cart.contactEmail || '').trim().toLowerCase();
+    if (cleanName.length < 2) {
+      setFormError('សូមបញ្ចូលឈ្មោះទំនាក់ទំនងឱ្យបានត្រឹមត្រូវ។');
+      return;
+    }
+    if (cleanContact.length < 3) {
+      setFormError('សូមបំពេញលេខទូរស័ព្ទ ឬ Telegram Username របស់អ្នក។');
+      return;
+    }
+    if (isGuest && effectiveEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(effectiveEmail)) {
+      setFormError('ទម្រង់អ៊ីមែល Gmail មិនត្រឹមត្រូវទេ។');
+      return;
+    }
+    setFormError(null);
+    setSubmittingOrder(true);
+    try {
+      const res = await submitPackageOrder({
+        customerName: cleanName,
+        customerEmail: effectiveEmail,
+        customerContact: cleanContact,
+        note: cart.note.trim(),
+        packageId: selectedPackage?.id ?? null,
+        billingCycle: activeCycle.id,
+        addons: cart.addons,
+      });
+      if (!res.ok || !res.order) {
+        if (!opts?.silent) {
+          setFormError(res.error || 'មិនអាចផ្ញើការបញ្ជាទិញបានទេ។');
+        }
+        return;
+      }
+      setSubmittedOrder(res.order);
+      if (!opts?.silent) {
+        showToast(`បានផ្ញើសំណើ ${res.order.orderCode} ទៅ Developer រួចរាល់!`);
+        try {
+          await navigator.clipboard.writeText(
+            `លេខកូដបញ្ជាទិញ: ${res.order.orderCode}\n${orderSummaryText}`,
+          );
+        } catch {
+          // Ignore clipboard denial
+        }
+      }
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
+  const handleCopyOrderCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedOrderCode(true);
+      showToast(`បានចម្លងលេខកូដ ${code}`);
+      window.setTimeout(() => setCopiedOrderCode(false), 1800);
+    } catch {
+      // Ignore clipboard denial
+    }
+  };
+
+  const submittedTelegramHref = useMemo(() => {
+    if (!submittedOrder) return orderHref;
+    const msg = `លេខកូដបញ្ជាទិញ: ${submittedOrder.orderCode}\n${orderSummaryText}`;
+    if (telegramBaseUrl) {
+      const sep = telegramBaseUrl.includes('?') ? '&' : '?';
+      return `${telegramBaseUrl}${sep}text=${encodeURIComponent(msg)}`;
+    }
+    return `mailto:${APP_CONTACT_EMAIL}?subject=${encodeURIComponent(
+      `បញ្ជាទិញ ${APP_NAME} ${submittedOrder.orderCode}`,
+    )}&body=${encodeURIComponent(msg)}`;
+  }, [submittedOrder, orderHref, orderSummaryText, telegramBaseUrl]);
 
   const currentTier: PlanTier = isMasterDeveloper
     ? 'developer'
@@ -1365,43 +1451,127 @@ export function PricingView({
               </div>
             </div>
 
-            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => void copySummaryToClipboard()}
-                disabled={totalCartItems === 0}
-                className="pp-btn-shine pp-outline-btn py-3 px-4 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap"
-              >
-                {copiedSummary ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-300" />
-                    <span className="text-emerald-200">បានចម្លងវិក្កយបត្រ!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" />
-                    <span>ចម្លងវិក្កយបត្រ</span>
-                  </>
-                )}
-              </button>
+            {submittedOrder ? (
+              <div className="pp-cart-item-in mt-5 rounded-2xl p-4 sm:p-5 bg-emerald-500/12 border border-emerald-400/45 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-bold text-emerald-200">
+                      បានផ្ញើសំណើទិញកញ្ចប់ទៅ Key Developer រួចរាល់!
+                    </div>
+                    <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                      Developer នឹងពិនិត្យ និងបើកកញ្ចប់ជូនអ្នកយ៉ាងរហ័ស។ សូមរក្សាលេខកូដខាងក្រោម ឬផ្ញើបន្តតាម Telegram៖
+                    </p>
+                  </div>
+                </div>
 
-              <a
-                href={orderHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={handleCheckoutLinkClick}
-                className={`pp-btn-shine group/send pp-glow-btn py-3 px-4 rounded-xl text-xs sm:text-sm font-bold text-slate-950 inline-flex items-center justify-center gap-2 whitespace-nowrap ${
-                  totalCartItems === 0 ? 'opacity-50 pointer-events-none' : ''
-                }`}
-              >
-                <Send className="w-4 h-4 transition-transform duration-200 group-hover/send:translate-x-0.5 group-hover/send:-translate-y-0.5" />
-                <span>
-                  {telegramBaseUrl
-                    ? `ផ្ញើតាម Telegram${telegramHandle ? ` (${telegramHandle})` : ''}`
-                    : 'ផ្ញើការបញ្ជាទិញ'}
-                </span>
-              </a>
-            </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-950/75 border border-emerald-400/30 px-3.5 py-2.5">
+                  <div>
+                    <div className="text-[10px] text-slate-400">លេខកូដបញ្ជាទិញ</div>
+                    <div className="text-base font-extrabold text-teal-300 font-mono tracking-wider tabular-nums">
+                      {submittedOrder.orderCode}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-white font-mono tabular-nums">
+                      {formatUsd(submittedOrder.totalUsd)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyOrderCode(submittedOrder.orderCode)}
+                      className="pp-btn-shine pp-outline-btn px-2.5 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      {copiedOrderCode ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedOrderCode ? 'បានចម្លង' : 'ចម្លងកូដ'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <a
+                    href={submittedTelegramHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="pp-btn-shine group/send pp-glow-btn py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold text-slate-950 inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                  >
+                    <Send className="w-4 h-4 transition-transform duration-200 group-hover/send:translate-x-0.5 group-hover/send:-translate-y-0.5" />
+                    <span>
+                      {telegramBaseUrl
+                        ? `ផ្ញើកូដតាម Telegram${telegramHandle ? ` (${telegramHandle})` : ''}`
+                        : 'ផ្ញើកូដទៅ Developer'}
+                    </span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setSubmittedOrder(null)}
+                    className="pp-btn-shine pp-outline-btn py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                  >
+                    <span>បញ្ជាទិញបន្ថែម / កែប្រែ</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => void submitCurrentOrder()}
+                  disabled={totalCartItems === 0 || submittingOrder}
+                  className="pp-btn-shine group/submit pp-glow-btn w-full py-3.5 px-4 rounded-xl text-sm font-bold text-slate-950 inline-flex items-center justify-center gap-2 disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap"
+                >
+                  {submittingOrder ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>កំពុងដាក់ស្នើបញ្ជាទិញ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 transition-transform duration-200 group-hover/submit:scale-110" />
+                      <span>ដាក់ស្នើទិញកញ្ចប់ (ផ្ញើទៅ Key Developer)</span>
+                    </>
+                  )}
+                </button>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void copySummaryToClipboard()}
+                    disabled={totalCartItems === 0}
+                    className="pp-btn-shine pp-outline-btn py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap"
+                  >
+                    {copiedSummary ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-300" />
+                        <span className="text-emerald-200">បានចម្លងវិក្កយបត្រ!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>ចម្លងវិក្កយបត្រ</span>
+                      </>
+                    )}
+                  </button>
+
+                  <a
+                    href={orderHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={handleCheckoutLinkClick}
+                    className={`pp-btn-shine group/send pp-outline-btn py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap ${
+                      totalCartItems === 0 ? 'opacity-50 pointer-events-none' : ''
+                    }`}
+                  >
+                    <Send className="w-4 h-4 transition-transform duration-200 group-hover/send:translate-x-0.5 group-hover/send:-translate-y-0.5" />
+                    <span>
+                      {telegramBaseUrl
+                        ? `ផ្ញើតាម Telegram${telegramHandle ? ` (${telegramHandle})` : ''}`
+                        : 'ផ្ញើអ៊ីមែល'}
+                    </span>
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         </section>
 

@@ -25,6 +25,7 @@ import {
   type PlanTier,
   type UserLicense,
 } from '../lib/licenseService';
+import { DeveloperOrdersSection } from './DeveloperOrdersSection';
 
 interface DeveloperKeyViewProps {
   developerUid: string;
@@ -72,6 +73,7 @@ export function DeveloperKeyView({
   const [telegramDraft, setTelegramDraft] = useState<string | null>(null);
   const [supportNoteDraft, setSupportNoteDraft] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
 
   const effectiveTelegramInput = telegramDraft ?? developerConfig?.telegramUrl ?? '';
   const effectiveSupportNote = supportNoteDraft ?? developerConfig?.supportNote ?? '';
@@ -323,10 +325,11 @@ export function DeveloperKeyView({
 
       {/* KPI Strip */}
       <div
-        className="animate-card-in grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3"
+        className="animate-card-in grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"
         style={{ '--stagger': 1 } as CSSProperties}
       >
         {[
+          { label: 'សំណើទិញរង់ចាំ', value: pendingOrdersCount, tone: pendingOrdersCount > 0 ? 'text-teal-700' : 'text-slate-700' },
           { label: 'អ្នកប្រើសរុប', value: stats.total, tone: 'text-slate-900' },
           { label: 'សកម្ម (Paid)', value: stats.activePaid, tone: 'text-emerald-700' },
           { label: `សាកល្បង (${FREE_TRIAL_DAYS} ថ្ងៃ)`, value: stats.trial, tone: 'text-blue-700' },
@@ -344,6 +347,12 @@ export function DeveloperKeyView({
           </div>
         ))}
       </div>
+
+      {/* Incoming Package Purchase Orders Queue */}
+      <DeveloperOrdersSection
+        onToast={showToast}
+        onPendingCountChange={setPendingOrdersCount}
+      />
 
       {/* Telegram Contact Config Card */}
       <section

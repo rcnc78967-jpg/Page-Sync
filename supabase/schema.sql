@@ -1039,6 +1039,70 @@ exception
   when undefined_object then null;
 end $$;
 
+-- ============================================================
+-- 12. Package Purchase Orders (Submitted from Pricing Form Cart -> Key Developer)
+-- ============================================================
+create table if not exists public.package_orders (
+  id text primary key check (id ~ '^[a-zA-Z0-9_-]{4,64}$'),
+  order_code text unique not null check (order_code ~ '^PP-[A-Z0-9]{6,12}$'),
+  owner_id uuid references auth.users(id) on delete set null,
+  customer_name text not null check (char_length(customer_name) between 1 and 120),
+  customer_email text not null default '' check (char_length(customer_email) <= 160),
+  customer_contact text not null check (char_length(customer_contact) between 1 and 120),
+  note text not null default '' check (char_length(note) <= 500),
+  package_id text check (package_id is null or package_id in ('trial', 'starter', 'pro', 'business', 'agency')),
+  package_name text not null default '' check (char_length(package_name) <= 80),
+  plan_tier text not null default 'trial' check (plan_tier in ('trial', 'starter', 'pro', 'business', 'developer')),
+  billing_cycle text not null check (billing_cycle in ('1m', '3m', '6m', '12m')),
+  paid_months integer not null default 1 check (paid_months between 1 and 12),
+  bonus_months integer not null default 0 check (bonus_months between 0 and 6),
+  months_granted integer not null default 1 check (months_granted between 0 and 24),
+  discount_pct integer not null default 0 check (discount_pct between 0 and 50),
+  extra_pages integer not null default 0 check (extra_pages between 0 and 200),
+  extra_messages integer not null default 0 check (extra_messages between 0 and 500000),
+  addons jsonb not null default '[]'::jsonb check (jsonb_typeof(addons) = 'array' and jsonb_array_length(addons) <= 20),
+  subtotal_usd numeric(10, 2) not null default 0 check (subtotal_usd >= 0 and subtotal_usd <= 100000),
+  discount_usd numeric(10, 2) not null default 0 check (discount_usd >= 0 and discount_usd <= 100000),
+  total_usd numeric(10, 2) not null default 0 check (total_usd >= 0 and total_usd <= 100000),
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  license_applied boolean not null default false,
+  reviewed_by text not null default '' check (char_length(reviewed_by) <= 160),
+  reviewed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
 
+create index if not exists idx_package_orders_status_created on public.package_orders(status, created_at desc);
+create index if not exists idx_package_orders_email on public.package_orders(lower(customer_email)) where customer_email <> '';
 
+drop trigger if exists trg_package_orders_updated_at on public.package_orders;
+create trigger trg_package_orders_updated_at before update on public.package_orders
+  for each row execute function public.set_updated_at();
 
+alter table public.package_orders enable row level security;
+
+drop policy if exists "package_orders_select_dev" on public.package_orders;
+create policy "package_orders_select_dev" on public.package_orders for select
+  using (public.is_master_developer());
+
+drop policy if exists "package_orders_update_dev" on public.package_orders;
+create policy "package_orders_update_dev" on public.package_orders for update
+  using (public.is_master_developer())
+  with check (public.is_master_developer());
+
+drop policy if exists "package_orders_delete_dev" on public.package_orders;
+create policy "package_orders_delete_dev" on public.package_orders for delete
+  using (public.is_master_developer());
+
+revoke all on table public.package_orders from anon;
+revoke insert on table public.package_orders from authenticated;
+grant select, update, delete on table public.package_orders to authenticated;
+grant select, insert, update, delete on table public.package_orders to service_role;
+
+do $$
+begin
+  execute 'alter publication supabase_realtime add table public.package_orders';
+exception
+  when duplicate_object then null;
+  when undefined_object then null;
+end $$;

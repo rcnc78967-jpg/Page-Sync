@@ -83,6 +83,15 @@ import {
   processDueInboxReplyQueueJobs,
   retryInboxReplyJob,
 } from './inboxAutoReplyEngine.ts';
+import {
+  createPackageOrderRecord,
+  deletePackageOrderAdmin,
+  isPackageOrderRateLimited,
+  listPackageOrdersAdmin,
+  reviewPackageOrderAdmin,
+} from './packageOrders.ts';
+
+const MASTER_DEVELOPER_EMAIL = 'darahouthr@gmail.com';
 
 const FACEBOOK_AUTHORIZE_URL = 'https://www.facebook.com/v21.0/dialog/oauth';
 const FACEBOOK_TOKEN_URL = 'https://graph.facebook.com/v21.0/oauth/access_token';
@@ -2195,6 +2204,141 @@ export function createApiApp() {
       return;
     }
     res.json(result);
+  });
+
+  // 13. Package Orders (public Form Cart submission + Master Developer queue)
+  const requireMasterDeveloper = async (
+    req: Request,
+    res: express.Response,
+  ): Promise<{ uid: string; email: string } | null> => {
+    const supabaseUser = await verifySupabaseAccessToken(req.headers.authorization);
+    if (!supabaseUser || !supabaseUser.emailVerified) {
+      res.status(401).json({ error: 'សូមចូលគណនី Google ជាមុនសិន។' });
+      return null;
+    }
+    if ((supabaseUser.email || '').trim().toLowerCase() !== MASTER_DEVELOPER_EMAIL) {
+      res.status(403).json({ error: 'មានតែ Master Developer ប៉ុណ្ណោះដែលអាចគ្រប់គ្រងការបញ្ជាទិញបាន។' });
+      return null;
+    }
+    return { uid: supabaseUser.uid, email: supabaseUser.email };
+  };
+
+  const getClientIpKey = (req: Request): string => {
+    const forwarded = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+    const first = typeof raw === 'string' ? raw.split(',')[0]?.trim() : '';
+    return (first || req.ip || 'unknown').slice(0, 80);
+  };
+
+  app.post('/api/orders', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    if (isPackageOrderRateLimited(getClientIpKey(req))) {
+      res.status(429).json({
+        error: 'អ្នកបានផ្ញើសំណើញឹកញាប់ពេក។ សូមរង់ចាំបន្តិចហើយសាកល្បងម្ដងទៀត។',
+      });
+      return;
+    }
+    const authUser = await verifySupabaseAccessToken(req.headers.authorization).catch(() => null);
+    const body = (req.body || {}) as {
+      customerName?: unknown;
+      customerEmail?: unknown;
+      customerContact?: unknown;
+      note?: unknown;
+      packageId?: unknown;
+      billingCycle?: unknown;
+      addons?: unknown;
+    };
+    const effectiveEmail =
+      authUser && authUser.emailVerified && authUser.email
+        ? authUser.email
+        : body.customerEmail;
+
+    const result = await createPackageOrderRecord({
+      ownerId: authUser && authUser.emailVerified ? authUser.uid : null,
+      customerName: body.customerName,
+      customerEmail: effectiveEmail,
+      customerContact: body.customerContact,
+      note: body.note,
+      packageId: body.packageId,
+      billingCycle: body.billingCycle,
+      addons: body.addons,
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        error: result.error,
+        tableMissing: Boolean(result.tableMissing),
+      });
+      return;
+    }
+    res.status(result.status).json({ ok: true, order: result.order });
+  });
+
+  app.get('/api/admin/orders', async (req, res) => {
+    const dev = await requireMasterDeveloper(req, res);
+    if (!dev) return;
+    res.setHeader('Cache-Control', 'no-store');
+    const result = await listPackageOrdersAdmin();
+    if (!result.ok) {
+      res.status(result.tableMissing ? 503 : 500).json({
+        ok: false,
+        orders: [],
+        tableMissing: Boolean(result.tableMissing),
+        error: result.error,
+      });
+      return;
+    }
+    res.json({ ok: true, orders: result.orders });
+  });
+
+  app.patch('/api/admin/orders/:id', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const dev = await requireMasterDeveloper(req, res);
+    if (!dev) return;
+    const orderId = String(req.params['id'] || '').trim();
+    const rawAction = (req.body as { action?: unknown } | undefined)?.action;
+    const action =
+      rawAction === 'approve' || rawAction === 'reject' || rawAction === 'pending'
+        ? rawAction
+        : null;
+    if (!action) {
+      res.status(400).json({ error: 'Invalid order action' });
+      return;
+    }
+    const result = await reviewPackageOrderAdmin(orderId, action, dev.email);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      order: result.order,
+      licenseUpdated: Boolean(result.licenseUpdated),
+      licenseMessage: result.licenseMessage || '',
+    });
+  });
+
+  app.delete('/api/admin/orders/:id', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const dev = await requireMasterDeveloper(req, res);
+    if (!dev) return;
+    const orderId = String(req.params['id'] || '').trim();
+    const result = await deletePackageOrderAdmin(orderId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   app.use(
