@@ -228,7 +228,7 @@ function toLocalDateKey(iso: string): string {
   ).padStart(2, '0')}`;
 }
 
-async function getActivePagesByFbId(
+export async function getActivePagesByFbId(
   admin: SupabaseClient,
   fbPageId: string,
   includeAllActive = false,

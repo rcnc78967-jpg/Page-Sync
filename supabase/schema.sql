@@ -1106,3 +1106,49 @@ exception
   when duplicate_object then null;
   when undefined_object then null;
 end $$;
+
+-- ============================================================
+-- 13. Web Push Notification Subscriptions (Closed-Browser Alerts)
+-- ============================================================
+create table if not exists public.push_subscriptions (
+  id text primary key check (id ~ '^ps_[a-f0-9]{24,64}$'),
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null check (char_length(endpoint) between 20 and 1000 and endpoint ~ '^https://'),
+  p256dh text not null check (char_length(p256dh) between 20 and 300),
+  auth text not null check (char_length(auth) between 8 and 100),
+  notify_chat boolean not null default true,
+  notify_comment boolean not null default true,
+  device_label text not null default '' check (char_length(device_label) <= 120),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (owner_id, endpoint)
+);
+
+create index if not exists idx_push_subscriptions_owner on public.push_subscriptions(owner_id);
+
+drop trigger if exists trg_push_subscriptions_updated_at on public.push_subscriptions;
+create trigger trg_push_subscriptions_updated_at before update on public.push_subscriptions
+  for each row execute function public.set_updated_at();
+
+alter table public.push_subscriptions enable row level security;
+
+drop policy if exists "push_subscriptions_select_own" on public.push_subscriptions;
+create policy "push_subscriptions_select_own" on public.push_subscriptions for select
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "push_subscriptions_insert_own" on public.push_subscriptions;
+create policy "push_subscriptions_insert_own" on public.push_subscriptions for insert
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "push_subscriptions_update_own" on public.push_subscriptions;
+create policy "push_subscriptions_update_own" on public.push_subscriptions for update
+  using (public.is_verified_user() and auth.uid() = owner_id)
+  with check (public.is_verified_user() and auth.uid() = owner_id);
+
+drop policy if exists "push_subscriptions_delete_own" on public.push_subscriptions;
+create policy "push_subscriptions_delete_own" on public.push_subscriptions for delete
+  using (public.is_verified_user() and auth.uid() = owner_id);
+
+revoke all on table public.push_subscriptions from anon;
+grant select, insert, update, delete on table public.push_subscriptions to authenticated, service_role;
+

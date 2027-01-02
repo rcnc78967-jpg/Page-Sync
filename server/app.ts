@@ -91,6 +91,17 @@ import {
   listPackageOrdersAdmin,
   reviewPackageOrderAdmin,
 } from './packageOrders.ts';
+import {
+  dispatchWebPushForWebhookChat,
+  dispatchWebPushForWebhookComments,
+  getPublicWebPushConfig,
+  getPushPreferencesForUser,
+  isPushTestRateLimited,
+  removePushSubscriptionForUser,
+  savePushSubscriptionForUser,
+  sendTestWebPushToUser,
+  updatePushPreferencesForUser,
+} from './webPush.ts';
 
 const MASTER_DEVELOPER_EMAIL = 'darahouthr@gmail.com';
 
@@ -856,6 +867,9 @@ export function createApiApp() {
         }
       }
 
+      // Start Web Push dispatches in parallel so Vercel delivers them before returning 200
+      const webPushPromises: Promise<unknown>[] = [];
+
       // Broadcast customer chat events immediately before Auto Comment / Auto Inbox delay waits
       const receivedAt = new Date().toISOString();
       for (const ev of emitted) {
@@ -868,6 +882,9 @@ export function createApiApp() {
           savedToFirestore: savedEventKeys.has(key),
           receivedAt,
         });
+      }
+      if (emitted.length > 0 && signatureVerified && isSupabaseAdminConfigured()) {
+        webPushPromises.push(dispatchWebPushForWebhookChat(emitted));
       }
 
       const feedComments = processMetaFeedComments(req.body);
@@ -905,6 +922,9 @@ export function createApiApp() {
             savedToFirestore: savedCommentKeys.has(commentKey),
             receivedAt: commentReceivedAt,
           });
+        }
+        if (signatureVerified && isSupabaseAdminConfigured()) {
+          webPushPromises.push(dispatchWebPushForWebhookComments(feedComments));
         }
 
         if (isSupabaseAdminConfigured()) {
@@ -955,6 +975,12 @@ export function createApiApp() {
             '[webhook] Skipping Inbox Auto-Reply enqueue because FACEBOOK_APP_SECRET is not configured for signature verification.',
           );
         }
+      }
+      if (webPushPromises.length > 0) {
+        await Promise.race([
+          Promise.allSettled(webPushPromises),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
       }
     } catch (err) {
       console.error('Webhook processing error:', err);
@@ -2382,6 +2408,143 @@ export function createApiApp() {
       return;
     }
     res.json({ ok: true });
+  });
+
+  // Web Push Notification Routes (Closed-Browser Alerts)
+  app.get('/api/push/config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getPublicWebPushConfig());
+  });
+
+  app.get('/api/push/status', async (req, res) => {
+    const authUser = await verifySupabaseAccessToken(req.headers.authorization).catch(() => null);
+    if (!authUser || !authUser.emailVerified || !authUser.uid) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const endpoint = typeof req.query['endpoint'] === 'string' ? req.query['endpoint'] : '';
+    const status = await getPushPreferencesForUser(authUser.uid, endpoint);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(status);
+  });
+
+  app.post('/api/push/subscribe', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const authUser = await verifySupabaseAccessToken(req.headers.authorization).catch(() => null);
+    if (!authUser || !authUser.emailVerified || !authUser.uid) {
+      res.status(401).json({ error: 'សូមភ្ជាប់គណនី Google ជាមុនសិន។' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      subscription?: unknown;
+      notifyChat?: unknown;
+      notifyComment?: unknown;
+      deviceLabel?: unknown;
+    };
+    const result = await savePushSubscriptionForUser({
+      ownerId: authUser.uid,
+      subscription: body.subscription,
+      notifyChat: body.notifyChat,
+      notifyComment: body.notifyComment,
+      deviceLabel: body.deviceLabel,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        error: result.error,
+        tableMissing: Boolean(result.tableMissing),
+      });
+      return;
+    }
+    res.json({ ok: true, id: result.id });
+  });
+
+  app.patch('/api/push/preferences', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const authUser = await verifySupabaseAccessToken(req.headers.authorization).catch(() => null);
+    if (!authUser || !authUser.emailVerified || !authUser.uid) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      endpoint?: unknown;
+      notifyChat?: unknown;
+      notifyComment?: unknown;
+    };
+    const result = await updatePushPreferencesForUser({
+      ownerId: authUser.uid,
+      endpoint: typeof body.endpoint === 'string' ? body.endpoint : '',
+      notifyChat: typeof body.notifyChat === 'boolean' ? body.notifyChat : undefined,
+      notifyComment: typeof body.notifyComment === 'boolean' ? body.notifyComment : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        error: result.error,
+        tableMissing: Boolean(result.tableMissing),
+      });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/push/subscribe', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const authUser = await verifySupabaseAccessToken(req.headers.authorization).catch(() => null);
+    if (!authUser || !authUser.emailVerified || !authUser.uid) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const body = (req.body || {}) as { endpoint?: unknown };
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint : '';
+    const result = await removePushSubscriptionForUser(authUser.uid, endpoint);
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        error: result.error,
+        tableMissing: Boolean(result.tableMissing),
+      });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/test', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const authUser = await verifySupabaseAccessToken(req.headers.authorization).catch(() => null);
+    if (!authUser || !authUser.emailVerified || !authUser.uid) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (isPushTestRateLimited(authUser.uid)) {
+      res.status(429).json({
+        ok: false,
+        error: 'អ្នកបានចុចសាកល្បងញឹកញាប់ពេក។ សូមរង់ចាំ ១ នាទី។',
+      });
+      return;
+    }
+    const result = await sendTestWebPushToUser(authUser.uid);
+    if (!result.ok) {
+      res.status(result.status).json({
+        ok: false,
+        error: result.error,
+        tableMissing: Boolean(result.tableMissing),
+      });
+      return;
+    }
+    res.json({ ok: true, sent: result.sent });
   });
 
   app.use(

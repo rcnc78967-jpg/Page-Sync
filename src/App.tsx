@@ -263,6 +263,17 @@ function WorkspaceShell() {
 
   useEffect(() => {
     try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const openTarget = urlParams.get('open');
+      if (openTarget === 'live-chat' || openTarget === 'live-comments') {
+        setActiveTab(openTarget);
+        urlParams.delete('open');
+        const nextSearch = urlParams.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        return;
+      }
+
       const raw = window.localStorage.getItem(RETURN_TO_PRICING_STORAGE_KEY);
       if (!raw) return;
       window.localStorage.removeItem(RETURN_TO_PRICING_STORAGE_KEY);

@@ -18,6 +18,7 @@ import { useEffect, useState } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import { FacebookConnectPanel } from './FacebookConnectPanel';
 import { PWAInstallCard } from './PWAInstallUI';
+import { WebPushSettingsCard } from './WebPushSettingsCard';
 import { APP_CONTACT_EMAIL, APP_NAME } from '../lib/appVersion';
 import {
   getAvailableAlertVoiceLanguages,
@@ -380,8 +381,11 @@ export function PagesView({
         </div>
       </div>
 
+      {/* Web Push Notifications (works even when browser is closed) */}
+      <WebPushSettingsCard stagger={3} />
+
       {/* Add to Home Screen / Standalone App Install Card */}
-      <PWAInstallCard stagger={3} />
+      <PWAInstallCard stagger={4} />
 
       {/* License Status & Telegram Developer Contact Card */}
       <div
