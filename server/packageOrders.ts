@@ -268,25 +268,32 @@ export async function createPackageOrderRecord(
   order?: PackageOrderRecord;
   error?: string;
   tableMissing?: boolean;
+  requireAuth?: boolean;
 }> {
   const admin = getSupabaseAdmin();
   if (!admin) {
     return { ok: false, status: 503, error: 'ប្រព័ន្ធទិន្នន័យមិនទាន់រួចរាល់។' };
   }
 
+  const ownerId = cleanText(input.ownerId, 128);
   const customerName = cleanText(input.customerName, 120);
   const customerEmail = cleanText(input.customerEmail, 160).toLowerCase();
   const customerContact = cleanText(input.customerContact, 120);
   const note = cleanText(input.note, 500);
 
+  if (!ownerId || !customerEmail || !EMAIL_RE.test(customerEmail)) {
+    return {
+      ok: false,
+      status: 401,
+      requireAuth: true,
+      error: 'សូមភ្ជាប់គណនី Google ជាមុនសិន ទើបអាចដាក់ស្នើទិញកញ្ចប់បាន។',
+    };
+  }
   if (!customerName || customerName.length < 2) {
     return { ok: false, status: 400, error: 'សូមបញ្ចូលឈ្មោះទំនាក់ទំនងឱ្យបានត្រឹមត្រូវ។' };
   }
   if (!customerContact || customerContact.length < 3) {
     return { ok: false, status: 400, error: 'សូមបញ្ចូលលេខទូរស័ព្ទ ឬ Telegram Username ។' };
-  }
-  if (customerEmail && !EMAIL_RE.test(customerEmail)) {
-    return { ok: false, status: 400, error: 'ទម្រង់អ៊ីមែល Gmail មិនត្រឹមត្រូវទេ។' };
   }
 
   const rawPkgId = input.packageId;

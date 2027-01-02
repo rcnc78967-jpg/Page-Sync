@@ -153,6 +153,8 @@ async function getBearerHeaders(): Promise<Record<string, string>> {
   }
 }
 
+export const RETURN_TO_PRICING_STORAGE_KEY = 'pagepulse_return_to_pricing_v1';
+
 export async function submitPackageOrder(payload: {
   customerName: string;
   customerEmail: string;
@@ -166,6 +168,7 @@ export async function submitPackageOrder(payload: {
   order?: PackageOrder;
   error?: string;
   tableMissing?: boolean;
+  requireAuth?: boolean;
 }> {
   try {
     const authHeaders = await getBearerHeaders();
@@ -183,12 +186,14 @@ export async function submitPackageOrder(payload: {
       order?: PackageOrder;
       error?: string;
       tableMissing?: boolean;
+      requireAuth?: boolean;
     };
     if (!res.ok || !data.order) {
       return {
         ok: false,
         error: data.error || `មិនអាចផ្ញើការបញ្ជាទិញបានទេ (HTTP ${res.status})។`,
         tableMissing: Boolean(data.tableMissing),
+        requireAuth: Boolean(data.requireAuth) || res.status === 401,
       };
     }
     return { ok: true, order: data.order };

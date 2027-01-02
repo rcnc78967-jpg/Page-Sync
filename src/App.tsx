@@ -51,6 +51,7 @@ import { DeveloperKeyView } from './components/DeveloperKeyView';
 import { OfflineIndicator, PWAInstallSidebarButton } from './components/PWAInstallUI';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { APP_CREATOR, APP_VERSION } from './lib/appVersion';
+import { RETURN_TO_PRICING_STORAGE_KEY } from './lib/ordersService';
 import {
   ensureUserLicense,
   evaluateLicenseAccess,
@@ -254,11 +255,30 @@ const NAV_ITEMS: { id: ActiveTab; label: string; icon: (props: Icon3DProps) => R
 ];
 
 function WorkspaceShell() {
-  const { user, authReady, signOutUser } = useAuth();
+  const { user, authReady, signingIn, signInWithGoogle, signOutUser } = useAuth();
   const uid = user?.uid;
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('responder-report');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(RETURN_TO_PRICING_STORAGE_KEY);
+      if (!raw) return;
+      window.localStorage.removeItem(RETURN_TO_PRICING_STORAGE_KEY);
+      const ts = Number(raw);
+      if (Number.isFinite(ts) && Date.now() - ts < 15 * 60 * 1000) {
+        setActiveTab('pricing');
+        window.setTimeout(() => {
+          document
+            .getElementById('pp-form-cart')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 350);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   const [pages, setPages] = useState<FacebookPage[]>([]);
   const [reports, setReports] = useState<DailyReport[]>([]);
@@ -2916,6 +2936,8 @@ function WorkspaceShell() {
               isMasterDeveloper={isMasterDeveloper}
               developerConfig={developerConfig}
               onBackToSettings={() => setActiveTab('pages')}
+              onSignInGoogle={() => void signInWithGoogle()}
+              signingInGoogle={signingIn}
             />
           )}
 

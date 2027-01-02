@@ -25,8 +25,10 @@ import {
   Sparkles,
   Trash2,
   User,
+  X,
   Zap,
 } from 'lucide-react';
+import { Google3D } from './Icons3D';
 import { APP_CONTACT_EMAIL, APP_NAME } from '../lib/appVersion';
 import {
   PLAN_PRESETS,
@@ -34,7 +36,11 @@ import {
   type PlanTier,
   type UserLicense,
 } from '../lib/licenseService';
-import { submitPackageOrder, type PackageOrder } from '../lib/ordersService';
+import {
+  RETURN_TO_PRICING_STORAGE_KEY,
+  submitPackageOrder,
+  type PackageOrder,
+} from '../lib/ordersService';
 
 type BillingCycleId = '1m' | '3m' | '6m' | '12m';
 type PackageId = 'trial' | 'starter' | 'pro' | 'business' | 'agency';
@@ -99,6 +105,7 @@ interface PricingViewProps {
   onBackToSettings?: () => void;
   embedded?: boolean;
   onSignInGoogle?: () => void;
+  signingInGoogle?: boolean;
 }
 
 const CART_STORAGE_KEY = 'pagepulse_pricing_cart_v1';
@@ -389,6 +396,7 @@ export function PricingView({
   onBackToSettings,
   embedded = false,
   onSignInGoogle,
+  signingInGoogle = false,
 }: PricingViewProps) {
   const isGuest = !userEmail.trim();
   const [cart, setCart] = useState<PersistedCartState>(() => loadSavedCart(userDisplayName));
@@ -408,8 +416,18 @@ export function PricingView({
   const [submittedOrder, setSubmittedOrder] = useState<PackageOrder | null>(null);
   const [submittedSummaryText, setSubmittedSummaryText] = useState<string>('');
   const [copiedOrderCode, setCopiedOrderCode] = useState(false);
+  const [showAuthGateModal, setShowAuthGateModal] = useState(false);
   const cartSectionRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!showAuthGateModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAuthGateModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showAuthGateModal]);
 
   useEffect(() => {
     try {
@@ -642,10 +660,41 @@ export function PricingView({
     }
   };
 
+  const openGoogleSignInGate = () => {
+    try {
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      window.localStorage.setItem(RETURN_TO_PRICING_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage errors
+    }
+    setFormError('សូមភ្ជាប់គណនី Google ជាមុនសិន ទើបអាចដាក់ស្នើទិញកញ្ចប់បាន។');
+    setShowAuthGateModal(true);
+  };
+
+  const handleProceedToGoogleSignIn = () => {
+    try {
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+      window.localStorage.setItem(RETURN_TO_PRICING_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage errors
+    }
+    if (onSignInGoogle) {
+      onSignInGoogle();
+    } else {
+      setShowAuthGateModal(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const handleCheckoutLinkClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (totalCartItems === 0) {
       e.preventDefault();
       setFormError('សូមជ្រើសរើសកញ្ចប់ ឬមុខងារបន្ថែមយ៉ាងតិច ១ ជាមុនសិន។');
+      return;
+    }
+    if (isGuest) {
+      e.preventDefault();
+      openGoogleSignInGate();
       return;
     }
     if (!cart.contactName.trim() || !cart.contactHandle.trim()) {
@@ -665,19 +714,19 @@ export function PricingView({
       setFormError('សូមជ្រើសរើសកញ្ចប់ ឬមុខងារបន្ថែមយ៉ាងតិច ១ ជាមុនសិន។');
       return;
     }
+    if (isGuest) {
+      openGoogleSignInGate();
+      return;
+    }
     const cleanName = cart.contactName.trim();
     const cleanContact = cart.contactHandle.trim();
-    const effectiveEmail = (userEmail || cart.contactEmail || '').trim().toLowerCase();
+    const effectiveEmail = userEmail.trim().toLowerCase();
     if (cleanName.length < 2) {
       setFormError('សូមបញ្ចូលឈ្មោះទំនាក់ទំនងឱ្យបានត្រឹមត្រូវ។');
       return;
     }
     if (cleanContact.length < 3) {
       setFormError('សូមបំពេញលេខទូរស័ព្ទ ឬ Telegram Username របស់អ្នក។');
-      return;
-    }
-    if (isGuest && effectiveEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(effectiveEmail)) {
-      setFormError('ទម្រង់អ៊ីមែល Gmail មិនត្រឹមត្រូវទេ។');
       return;
     }
     setFormError(null);
@@ -693,6 +742,10 @@ export function PricingView({
         addons: cart.addons,
       });
       if (!res.ok || !res.order) {
+        if (res.requireAuth) {
+          openGoogleSignInGate();
+          return;
+        }
         if (!opts?.silent) {
           setFormError(res.error || 'មិនអាចផ្ញើការបញ្ជាទិញបានទេ។');
         }
@@ -1399,25 +1452,30 @@ export function PricingView({
                   <Mail className="w-3.5 h-3.5 text-sky-400" />
                   <span>Gmail គណនី {APP_NAME}</span>
                 </span>
-                <input
-                  type="email"
-                  value={isGuest ? (cart.contactEmail ?? '') : userEmail}
-                  onChange={
-                    isGuest
-                      ? (e) => {
-                          setFormError(null);
-                          setCart((prev) => ({ ...prev, contactEmail: e.target.value }));
-                        }
-                      : undefined
-                  }
-                  readOnly={!isGuest}
-                  placeholder={isGuest ? 'ឧ. yourname@gmail.com' : undefined}
-                  className={`pp-input-glow w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none ${
-                    isGuest
-                      ? 'bg-slate-950/75 border border-slate-700/80 text-white placeholder:text-slate-500'
-                      : 'bg-slate-950/45 border border-slate-800 text-slate-300 cursor-not-allowed'
-                  }`}
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type="email"
+                    value={isGuest ? '' : userEmail}
+                    readOnly
+                    placeholder={isGuest ? 'សូមភ្ជាប់គណនី Google ជាមុនសិន' : undefined}
+                    onClick={isGuest ? openGoogleSignInGate : undefined}
+                    className={`pp-input-glow w-full px-3.5 py-2.5 rounded-xl text-sm focus:outline-none ${
+                      isGuest
+                        ? 'pr-24 bg-slate-950/60 border border-amber-400/40 text-slate-300 placeholder:text-amber-200/80 cursor-pointer'
+                        : 'bg-slate-950/45 border border-slate-800 text-slate-300 cursor-not-allowed'
+                    }`}
+                  />
+                  {isGuest && (
+                    <button
+                      type="button"
+                      onClick={openGoogleSignInGate}
+                      className="pp-btn-shine absolute right-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-200 inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Google3D className="w-3.5 h-3.5 shrink-0" />
+                      <span>ភ្ជាប់</span>
+                    </button>
+                  )}
+                </div>
               </label>
 
               <label className="block">
@@ -1544,6 +1602,15 @@ export function PricingView({
               </div>
             ) : (
               <div className="mt-5 space-y-2.5">
+                {isGuest && (
+                  <div className="pp-cart-item-in rounded-xl px-3.5 py-2.5 bg-amber-500/10 border border-amber-400/35 flex items-center gap-2.5 text-xs text-amber-100">
+                    <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span className="leading-relaxed">
+                      សូមភ្ជាប់គណនី Google ជាមុនសិន ទើបអាចដាក់ស្នើទិញកញ្ចប់បាន (កន្ត្រករបស់អ្នកត្រូវបានរក្សាទុកដោយស្វ័យប្រវត្តិ)។
+                    </span>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => void submitCurrentOrder()}
@@ -1554,6 +1621,11 @@ export function PricingView({
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>កំពុងដាក់ស្នើបញ្ជាទិញ...</span>
+                    </>
+                  ) : isGuest ? (
+                    <>
+                      <Google3D className="w-4 h-4 shrink-0" />
+                      <span>ភ្ជាប់ Google ដើម្បីដាក់ស្នើទិញកញ្ចប់</span>
                     </>
                   ) : (
                     <>
@@ -1604,6 +1676,89 @@ export function PricingView({
             )}
           </div>
         </section>
+
+        {/* Google Sign-In Required Modal (blocks guest checkout) */}
+        {showAuthGateModal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pp-auth-gate-title"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md"
+            onClick={() => {
+              if (!signingInGoogle) setShowAuthGateModal(false);
+            }}
+          >
+            <div
+              className="pp-cart-item-in pp-cart-surface relative w-full max-w-md rounded-2xl border border-teal-400/35 p-6 sm:p-7 shadow-2xl space-y-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setShowAuthGateModal(false)}
+                disabled={signingInGoogle}
+                aria-label="បិទ"
+                className="absolute top-4 right-4 w-8 h-8 rounded-lg bg-slate-900/70 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-white flex items-center justify-center transition-colors disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+
+              <div className="flex items-start gap-3.5 pr-6">
+                <div className="w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/40 flex items-center justify-center shrink-0">
+                  <Lock className="w-6 h-6 text-amber-300" />
+                </div>
+                <div>
+                  <h3
+                    id="pp-auth-gate-title"
+                    className="text-lg font-bold text-white leading-snug"
+                  >
+                    សូមភ្ជាប់គណនី Google ជាមុនសិន
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+                    មិនអនុញ្ញាតឱ្យដាក់ស្នើទិញកញ្ចប់ដោយមិនទាន់បានចូលប្រើគណនី Google ទេ។ សូមភ្ជាប់គណនី Google របស់អ្នកដើម្បីឱ្យ Developer បើកកញ្ចប់ជូនបានត្រឹមត្រូវ។
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/70 border border-teal-400/25 px-4 py-3 text-xs text-slate-200 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">
+                  កញ្ចប់ និងទិន្នន័យក្នុងកន្ត្រក ({totalCartItems} មុខ) ត្រូវបានរក្សាទុកដោយស្វ័យប្រវត្តិ — បន្ទាប់ពីចូល Google រួច ប្រព័ន្ធនឹងនាំអ្នកត្រឡប់មកទំព័រកន្ត្រកវិញភ្លាមៗ។
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={handleProceedToGoogleSignIn}
+                  disabled={signingInGoogle}
+                  className="pp-btn-shine pp-glow-btn group/glogin w-full py-3 px-4 rounded-xl text-sm font-bold text-slate-950 inline-flex items-center justify-center gap-2.5 disabled:opacity-60 whitespace-nowrap"
+                >
+                  {signingInGoogle ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>កំពុងភ្ជាប់គណនី Google...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Google3D className="w-5 h-5 shrink-0" />
+                      <span>ភ្ជាប់គណនី Google ឥឡូវនេះ</span>
+                      <ArrowRight className="w-4 h-4 shrink-0 transition-transform duration-200 group-hover/glogin:translate-x-1" />
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAuthGateModal(false)}
+                  disabled={signingInGoogle}
+                  className="pp-btn-shine pp-outline-btn w-full py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold disabled:opacity-50"
+                >
+                  បោះបង់
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Subtle toast confirmation */}
         {toastMessage && (

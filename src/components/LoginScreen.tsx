@@ -238,6 +238,7 @@ export function LoginScreen({ onOpenPrivacy }: LoginScreenProps) {
         developerConfig={developerConfig}
         embedded
         onSignInGoogle={() => void signInWithGoogle()}
+        signingInGoogle={signingIn}
       />
 
       {/* Clean quiet footer */}

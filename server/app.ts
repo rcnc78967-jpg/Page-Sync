@@ -2280,24 +2280,28 @@ export function createApiApp() {
       return;
     }
     const authUser = await verifySupabaseAccessToken(req.headers.authorization).catch(() => null);
+    if (!authUser || !authUser.emailVerified || !authUser.uid || !authUser.email) {
+      res.status(401).json({
+        ok: false,
+        requireAuth: true,
+        error: 'សូមភ្ជាប់គណនី Google ជាមុនសិន ទើបអាចដាក់ស្នើទិញកញ្ចប់បាន។',
+      });
+      return;
+    }
+
     const body = (req.body || {}) as {
       customerName?: unknown;
-      customerEmail?: unknown;
       customerContact?: unknown;
       note?: unknown;
       packageId?: unknown;
       billingCycle?: unknown;
       addons?: unknown;
     };
-    const effectiveEmail =
-      authUser && authUser.emailVerified && authUser.email
-        ? authUser.email
-        : body.customerEmail;
 
     const result = await createPackageOrderRecord({
-      ownerId: authUser && authUser.emailVerified ? authUser.uid : null,
+      ownerId: authUser.uid,
       customerName: body.customerName,
-      customerEmail: effectiveEmail,
+      customerEmail: authUser.email,
       customerContact: body.customerContact,
       note: body.note,
       packageId: body.packageId,
@@ -2310,6 +2314,7 @@ export function createApiApp() {
         ok: false,
         error: result.error,
         tableMissing: Boolean(result.tableMissing),
+        requireAuth: Boolean(result.requireAuth),
       });
       return;
     }
