@@ -31,7 +31,6 @@ import {
   Video3D,
 } from './Icons3D';
 import {
-  fetchFacebookCustomerProfiles,
   fetchFacebookThread,
   sendFacebookReply,
   sendMessengerTypingAction,
@@ -41,9 +40,7 @@ import {
 } from '../lib/facebookApi';
 import {
   getAllCachedProfilePicsSnapshot,
-  getCachedProfilePic,
   markProfilePicExpired,
-  setCachedProfilePics,
 } from '../lib/profilePicCache';
 import {
   QUICK_EMOJIS,
@@ -711,122 +708,22 @@ export function LiveChatView({
   const canDirectChatAny = fbConnected || vaultPageIds.length > 0;
   const canAccessPage = fbConnected || (Boolean(fbPageId) && vaultPageIds.includes(fbPageId));
 
-  // Cached customer profile pictures (persistent localStorage + server 6h/24h cache)
+  // Cached customer profile pictures only (never calls Meta API on Live Chat open — 0% Rate Limit)
   const [avatarMap, setAvatarMap] = useState<Record<string, string | null>>(() =>
     getAllCachedProfilePicsSnapshot(),
   );
-  const avatarRequestedRef = useRef<Set<string>>(new Set());
-  const avatarRateLimitUntilRef = useRef<number>(0);
 
-  const handleAvatarError = useCallback(
-    (targetFbPageId: string, psid: string) => {
-      if (!targetFbPageId || !/^\d{5,32}$/.test(psid)) return;
-      const canFetch = fbConnected || vaultPageIds.includes(targetFbPageId);
-      if (!canFetch) return;
-      if (Date.now() < avatarRateLimitUntilRef.current) return;
-      const shouldRetry = markProfilePicExpired(targetFbPageId, psid);
-      const key = `${targetFbPageId}:${psid}`;
-      setAvatarMap((prev) => {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-      if (!shouldRetry) return;
-      void fetchFacebookCustomerProfiles({
-        fbPageId: targetFbPageId,
-        psids: [psid],
-        forceRefresh: true,
-      })
-        .then((res) => {
-          if (res.rateLimited) {
-            avatarRateLimitUntilRef.current = Date.now() + 5 * 60 * 1000;
-          }
-          setCachedProfilePics(targetFbPageId, res.profiles);
-          setAvatarMap((prev) => {
-            const next = { ...prev };
-            for (const [id, url] of Object.entries(res.profiles)) {
-              next[`${targetFbPageId}:${id}`] = url;
-            }
-            return next;
-          });
-        })
-        .catch(() => {
-          // Keep initials fallback silently
-        });
-    },
-    [fbConnected, vaultPageIds],
-  );
-
-  // Lazy batch-load uncached customer avatars for visible threads only (never inside polling loops)
-  useEffect(() => {
-    if (!canDirectChatAny) return;
-    if (Date.now() < avatarRateLimitUntilRef.current) return;
-    const candidates = filteredThreads.slice(0, 10);
-    if (selectedThread && !candidates.some((t) => t.key === selectedThread.key)) {
-      candidates.push(selectedThread);
-    }
-
-    const missingByPage = new Map<string, string[]>();
-    for (const item of candidates) {
-      const targetPage = pagesById.get(item.latest.pageId);
-      const targetFbPageId = targetPage?.fbPageId || item.latest.fbPageId || '';
-      const psid = (item.latest.actorId || '').trim();
-      if (!targetFbPageId || !/^\d{5,32}$/.test(psid)) continue;
-      if (!fbConnected && !vaultPageIds.includes(targetFbPageId)) continue;
-
-      const cacheKey = `${targetFbPageId}:${psid}`;
-      if (avatarRequestedRef.current.has(cacheKey)) continue;
-      const cached = getCachedProfilePic(targetFbPageId, psid);
-      if (cached.hit) continue;
-
-      const list = missingByPage.get(targetFbPageId) ?? [];
-      if (!list.includes(psid) && list.length < 10) {
-        list.push(psid);
-        missingByPage.set(targetFbPageId, list);
-      }
-    }
-
-    if (missingByPage.size === 0) return;
-
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      if (Date.now() < avatarRateLimitUntilRef.current) return;
-      for (const [targetFbPageId, psids] of missingByPage.entries()) {
-        for (const psid of psids) {
-          avatarRequestedRef.current.add(`${targetFbPageId}:${psid}`);
-        }
-        void fetchFacebookCustomerProfiles({
-          fbPageId: targetFbPageId,
-          psids,
-        })
-          .then((res) => {
-            if (cancelled) return;
-            if (res.rateLimited) {
-              avatarRateLimitUntilRef.current = Date.now() + 5 * 60 * 1000;
-            }
-            if (Object.keys(res.profiles).length > 0) {
-              setCachedProfilePics(targetFbPageId, res.profiles);
-              setAvatarMap((prev) => {
-                const next = { ...prev };
-                for (const [id, url] of Object.entries(res.profiles)) {
-                  next[`${targetFbPageId}:${id}`] = url;
-                }
-                return next;
-              });
-            }
-          })
-          .catch(() => {
-            // Silently keep initials fallback
-          });
-      }
-    }, 600);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [filteredThreads, selectedThread, pagesById, fbConnected, vaultPageIds, canDirectChatAny]);
+  const handleAvatarError = useCallback((targetFbPageId: string, psid: string) => {
+    if (!targetFbPageId || !/^\d{5,32}$/.test(psid)) return;
+    markProfilePicExpired(targetFbPageId, psid);
+    const key = `${targetFbPageId}:${psid}`;
+    setAvatarMap((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
 
   const loadThread = useCallback(
     async (silent = false) => {
