@@ -407,7 +407,12 @@ export async function createPackageOrderRecord(
         error: 'តារាង package_orders មិនទាន់បានបង្កើតក្នុង Supabase ទេ — សូម Run supabase/schema.sql។',
       };
     }
-    return { ok: false, status: 500, error: 'មិនអាចរក្សាទុកការបញ្ជាទិញបានទេ។' };
+    console.error('package_orders insert error:', error.code || 'unknown', error.message || '');
+    return {
+      ok: false,
+      status: 500,
+      error: `មិនអាចរក្សាទុកការបញ្ជាទិញបានទេ (${error.code || 'DB_ERROR'})។`,
+    };
   }
 
   return { ok: true, status: 201, order: mapOrderRow(data as Record<string, unknown>) };

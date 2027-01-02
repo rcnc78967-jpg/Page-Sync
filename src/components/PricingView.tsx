@@ -655,11 +655,11 @@ export function PricingView({
     setFormError(null);
     void copySummaryToClipboard();
     if (!submittedOrder && !submittingOrder) {
-      void submitCurrentOrder({ silent: true });
+      void submitCurrentOrder({ silent: false, skipClipboard: true });
     }
   };
 
-  const submitCurrentOrder = async (opts?: { silent?: boolean }) => {
+  const submitCurrentOrder = async (opts?: { silent?: boolean; skipClipboard?: boolean }) => {
     if (totalCartItems === 0) {
       setFormError('សូមជ្រើសរើសកញ្ចប់ ឬមុខងារបន្ថែមយ៉ាងតិច ១ ជាមុនសិន។');
       return;
@@ -699,13 +699,15 @@ export function PricingView({
       }
       setSubmittedOrder(res.order);
       if (!opts?.silent) {
-        showToast(`បានផ្ញើសំណើ ${res.order.orderCode} ទៅ Developer រួចរាល់!`);
-        try {
-          await navigator.clipboard.writeText(
-            `លេខកូដបញ្ជាទិញ: ${res.order.orderCode}\n${orderSummaryText}`,
-          );
-        } catch {
-          // Ignore clipboard denial
+        showToast(`បានផ្ញើសំណើ ${res.order.orderCode} ទៅ Key Developer រួចរាល់!`);
+        if (!opts?.skipClipboard) {
+          try {
+            await navigator.clipboard.writeText(
+              `លេខកូដបញ្ជាទិញ: ${res.order.orderCode}\n${orderSummaryText}`,
+            );
+          } catch {
+            // Ignore clipboard denial
+          }
         }
       }
     } finally {

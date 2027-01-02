@@ -158,7 +158,24 @@ export function DeveloperOrdersSection({
     const unsub = subscribePackageOrdersRealtime(() => {
       void loadOrders({ silent: true });
     });
-    return unsub;
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void loadOrders({ silent: true });
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadOrders({ silent: true });
+      }
+    }, 15_000);
+    return () => {
+      unsub();
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+    };
   }, [loadOrders]);
 
   const counts = useMemo(() => {

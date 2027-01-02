@@ -82,6 +82,27 @@ export function getAppUrl(): string {
   return 'http://localhost:3000';
 }
 
+function getDomainVariants(urlOrHost: string): Set<string> {
+  const variants = new Set<string>();
+  const trimmed = urlOrHost.trim();
+  if (!trimmed) return variants;
+  try {
+    const normalized = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
+    const host = new URL(normalized).hostname.toLowerCase();
+    if (!host) return variants;
+    variants.add(host);
+    if (host.startsWith('www.')) {
+      const apex = host.slice(4);
+      if (apex.includes('.')) variants.add(apex);
+    } else if (host.includes('.') && !/^[0-9.]+$/.test(host) && host !== 'localhost') {
+      variants.add(`www.${host}`);
+    }
+  } catch {
+    // Ignore invalid URL
+  }
+  return variants;
+}
+
 function isTrustedHostname(hostname: string): boolean {
   const clean = hostname.toLowerCase();
   if (!clean || clean.includes('..') || clean.startsWith('.') || clean.endsWith('.')) {
@@ -98,12 +119,7 @@ function isTrustedHostname(hostname: string): boolean {
   ];
   for (const candidate of configuredHosts) {
     if (!candidate || !candidate.trim()) continue;
-    try {
-      const normalized = candidate.includes('://') ? candidate.trim() : `https://${candidate.trim()}`;
-      if (new URL(normalized).hostname.toLowerCase() === clean) return true;
-    } catch {
-      // Ignore invalid env URL
-    }
+    if (getDomainVariants(candidate).has(clean)) return true;
   }
   return false;
 }
@@ -156,10 +172,27 @@ export function isAllowedRequestOrigin(
   if (!originHeader) return false;
   if (originHeader === getExpectedOrigin()) return true;
   if (req && originHeader === getRequestAppUrl(req)) return true;
-  const vercelProd = process.env['VERCEL_PROJECT_PRODUCTION_URL'];
-  if (vercelProd && originHeader === `https://${vercelProd.trim()}`) return true;
-  const vercelUrl = process.env['VERCEL_URL'];
-  if (vercelUrl && originHeader === `https://${vercelUrl.trim()}`) return true;
+
+  let originHost = '';
+  let originProto = '';
+  try {
+    const parsed = new URL(originHeader);
+    originHost = parsed.hostname.toLowerCase();
+    originProto = parsed.protocol;
+  } catch {
+    return false;
+  }
+
+  if (originProto === 'https:') {
+    const candidates = [
+      process.env['APP_URL'],
+      process.env['VERCEL_PROJECT_PRODUCTION_URL'],
+      process.env['VERCEL_URL'],
+    ];
+    for (const candidate of candidates) {
+      if (candidate && getDomainVariants(candidate).has(originHost)) return true;
+    }
+  }
   return false;
 }
 
