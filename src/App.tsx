@@ -79,6 +79,7 @@ import { setCachedProfilePics } from './lib/profilePicCache';
 import {
   enumerateDatesBetween,
   getDateDaysAgo,
+  getLocalDateStringFromIso,
   getTodayDateString,
 } from './lib/dateUtils';
 import {
@@ -170,6 +171,26 @@ const WEBHOOK_RECONCILE_INTERVAL_MS = 180_000;
 const NAME_ENRICH_RETRY_COOLDOWN_MS = 15 * 60 * 1000;
 const LIVE_SYNC_STORAGE_KEY = 'pagepulse_live_sync_enabled';
 const NEW_CHAT_ALERT_WINDOW_MS = 15 * 60 * 1000;
+
+function getPageLastSyncedMs(page: FacebookPage): number {
+  if (!page.lastSyncedAt) return NaN;
+  return Date.parse(page.lastSyncedAt);
+}
+
+function isPageAlreadySyncedToday(page: FacebookPage, todayStr: string): boolean {
+  if (!page.lastSyncedAt) return false;
+  return getLocalDateStringFromIso(page.lastSyncedAt, '') === todayStr;
+}
+
+function isPageRecentlySyncedByAnyDevice(
+  page: FacebookPage,
+  cooldownMs: number,
+  nowMs = Date.now(),
+): boolean {
+  const lastSyncMs = getPageLastSyncedMs(page);
+  if (Number.isNaN(lastSyncMs)) return false;
+  return nowMs - lastSyncMs < cooldownMs;
+}
 
 function isPlaceholderActorName(name?: string): boolean {
   const trimmed = (name || '').trim();
@@ -1169,9 +1190,9 @@ function WorkspaceShell() {
                   resp.syncedAt,
                   isLiveTick
                     ? {
-                        skipHeartbeatWrite: chunkSavedInteractions === 0,
+                        skipHeartbeatWrite: Boolean(resp.cached || resp.rateLimited),
                         forceLastSyncedPageIds:
-                          chunkSavedInteractions > 0
+                          !resp.cached && !resp.rateLimited
                             ? new Set(activeChunkPages.map((p) => p.id))
                             : undefined,
                         knownInteractionCounts,
@@ -1736,15 +1757,22 @@ function WorkspaceShell() {
         if (importingFbIdsRef.current.has(p.fbPageId)) continue;
 
         const hasInteractions = interactionsRef.current.some((i) => i.pageId === p.id);
-        const lastSyncMs = p.lastSyncedAt ? Date.parse(p.lastSyncedAt) : NaN;
-        const isStale = Number.isNaN(lastSyncMs) || nowMs - lastSyncMs >= LIVE_SYNC_INTERVAL_MS;
+        const syncedTodayByAnyDevice = isPageAlreadySyncedToday(p, today);
         const key = `${today}_${p.id}`;
+
+        // Cross-PC Rate Limit Shield: if any PC on this Google account already synced this Page today,
+        // display the shared Supabase data immediately at 0% Meta API Rate Limit.
+        if (syncedTodayByAnyDevice) {
+          autoSyncedKeysRef.current.add(`init_${p.id}`);
+          autoSyncedKeysRef.current.add(key);
+          continue;
+        }
 
         if (!hasInteractions && !autoSyncedKeysRef.current.has(`init_${p.id}`)) {
           autoSyncedKeysRef.current.add(`init_${p.id}`);
           autoSyncedKeysRef.current.add(key);
           missingInteractionsPages.push(p);
-        } else if (!autoSyncedKeysRef.current.has(key) && isStale) {
+        } else if (!autoSyncedKeysRef.current.has(key)) {
           autoSyncedKeysRef.current.add(key);
           dailyRefreshPages.push(p);
         }
@@ -1846,9 +1874,11 @@ function WorkspaceShell() {
     const scheduleNextTick = (delayMs: number) => {
       if (cancelled) return;
       clearScheduledTimer();
+      // Small jitter prevents two open PCs from hitting Meta API at the exact same second
+      const jitterMs = Math.floor(Math.random() * 8_000);
       timerId = window.setTimeout(() => {
         void executeLiveTick();
-      }, delayMs);
+      }, delayMs + jitterMs);
     };
 
     const getEffectiveLiveIntervalMs = () =>
@@ -1883,16 +1913,29 @@ function WorkspaceShell() {
       liveTickInFlightRef.current = true;
       const startedAt = Date.now();
       try {
+        const nowMs = Date.now();
         if (!initialAutoSyncCompleteRef.current) {
           // Still draining pending initial pages after a rate-limit pause: sync strictly 1 page at a time
           const pendingNext = activeAuto.find((p) => pendingInitialPageIdsRef.current.has(p.id));
           if (pendingNext) {
-            const res = await runSyncForPages([pendingNext], 1, true, true, {
-              sequentialSinglePage: true,
-            });
-            if (!res.stoppedEarlyForRateLimit && pendingInitialPageIdsRef.current.size === 0) {
-              initialAutoSyncCompleteRef.current = true;
-              setSyncPhase('live-all');
+            // Skip if another PC already finished syncing this Page today or within targetInterval
+            if (
+              isPageAlreadySyncedToday(pendingNext, getTodayDateString()) ||
+              isPageRecentlySyncedByAnyDevice(pendingNext, targetInterval, nowMs)
+            ) {
+              pendingInitialPageIdsRef.current.delete(pendingNext.id);
+              if (pendingInitialPageIdsRef.current.size === 0) {
+                initialAutoSyncCompleteRef.current = true;
+                setSyncPhase('live-all');
+              }
+            } else {
+              const res = await runSyncForPages([pendingNext], 1, true, true, {
+                sequentialSinglePage: true,
+              });
+              if (!res.stoppedEarlyForRateLimit && pendingInitialPageIdsRef.current.size === 0) {
+                initialAutoSyncCompleteRef.current = true;
+                setSyncPhase('live-all');
+              }
             }
           } else {
             pendingInitialPageIdsRef.current.clear();
@@ -1901,10 +1944,11 @@ function WorkspaceShell() {
           }
         } else {
           // Smart low-quota Live Auto-Sync: only enrich Pages that still have placeholder customer names ("អតិថិជន Messenger")
-          const nowMs = Date.now();
+          // AND were not already synced recently by another PC on the same Google account.
           const pagesNeedingRealNames = activeAuto.filter((p) => {
             const lastAttemptMs = nameEnrichAttemptedAtRef.current.get(p.id) ?? 0;
             if (nowMs - lastAttemptMs < NAME_ENRICH_RETRY_COOLDOWN_MS) return false;
+            if (isPageRecentlySyncedByAnyDevice(p, targetInterval, nowMs)) return false;
             const pageChats = interactionsRef.current.filter(
               (i) => i.pageId === p.id && i.interactionType === 'chat',
             );
@@ -1928,12 +1972,20 @@ function WorkspaceShell() {
               sequentialSinglePage: true,
             });
           } else if (!webhookActiveRef.current) {
-            // When Webhook hasn't fired yet, do only a gentle 1-page round-robin safety check instead of blasting all Pages
-            const cursor = fallbackCursorRef.current % activeAuto.length;
-            fallbackCursorRef.current = (cursor + 1) % activeAuto.length;
-            await runSyncForPages([activeAuto[cursor]], 1, true, true, {
-              sequentialSinglePage: true,
-            });
+            // Pick only pages that NO PC has synced within targetInterval (oldest synced first)
+            const duePages = activeAuto
+              .filter((p) => !isPageRecentlySyncedByAnyDevice(p, targetInterval, nowMs))
+              .sort((a, b) => {
+                const ams = getPageLastSyncedMs(a);
+                const bms = getPageLastSyncedMs(b);
+                return (Number.isNaN(ams) ? 0 : ams) - (Number.isNaN(bms) ? 0 : bms);
+              });
+            if (duePages.length > 0) {
+              const targetPage = duePages[0];
+              await runSyncForPages([targetPage], 1, true, true, {
+                sequentialSinglePage: true,
+              });
+            }
           }
           // If Webhook IS active and every customer already has a real name: 0 Meta API calls!
         }
@@ -1949,10 +2001,20 @@ function WorkspaceShell() {
 
     const handleVisibilityChange = () => {
       const nextInterval = getEffectiveLiveIntervalMs();
+      const nowMs = Date.now();
+      const hasAnyStalePage = pagesRef.current.some(
+        (p) =>
+          p.isActive &&
+          p.fbPageId &&
+          p.autoSyncEnabled &&
+          !importingFbIdsRef.current.has(p.fbPageId) &&
+          !isPageRecentlySyncedByAnyDevice(p, nextInterval, nowMs),
+      );
       if (
         document.visibilityState === 'visible' &&
         !liveTickInFlightRef.current &&
-        Date.now() - lastLiveSyncMsRef.current >= nextInterval
+        hasAnyStalePage &&
+        nowMs - lastLiveSyncMsRef.current >= nextInterval
       ) {
         clearScheduledTimer();
         void executeLiveTick();
